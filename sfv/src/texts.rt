@@ -1,0 +1,134 @@
+// Copyright 2026 The sfv-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keys, Tokens, Strings, Byte Sequences, Booleans and Display Strings.
+
+use crate::base64;
+use crate::characters::{
+    content_len, is_digit, key_len, plain_len, starts_key, starts_token, token_len, unescaped_len,
+};
+
+/// The text of ASCII characters.
+#[inline]
+pub(crate) fn owned(bytes: Vec<u8>) -> String
+    requires { specs.all specs.is_ascii bytes ≡ true }
+    ensures { result ≡ bytes }
+{
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => unreachable!(),
+    }
+}
+
+/// RFC 9651, section 4.2.3.3: Parsing a Key.
+pub(crate) fn key(text: &[u8]) -> Option<(String, &[u8])>
+    ensures { specs.seen result ≡ specs.key text.now }
+{
+    if text.len() == 0 || !starts_key(text[0]) {
+        return None;
+    }
+    let (found, rest) = text.split_at(key_len(text));
+    Some((owned(Vec::from(found)), rest))
+}
+
+/// RFC 9651, section 4.2.6: Parsing a Token.
+pub(crate) fn token(text: &[u8]) -> Option<(String, &[u8])>
+    ensures { specs.seen result ≡ specs.token text.now }
+{
+    if text.len() == 0 || !starts_token(text[0]) {
+        return None;
+    }
+    let (found, rest) = text.split_at(token_len(text));
+    Some((owned(Vec::from(found)), rest))
+}
+
+/// RFC 9651, section 4.2.5: Parsing a String. It begins after the first `"`.
+pub(crate) fn string(text: &[u8]) -> Option<(String, &[u8])>
+    ensures { specs.seen result ≡ specs.string_loop false text.now [] }
+{
+    let mut output = Vec::new();
+    let mut rest = text;
+    'parts: loop {
+        let (plain, after) = rest.split_at(plain_len(rest));
+        output.extend_from_bytes(plain);
+        if after.len() == 0 {
+            return None;
+        }
+        if after[0] == b'"' {
+            return Some((owned(output), after.split_at(1).1));
+        }
+        if after[0] != b'\\' || after.len() < 2 || (after[1] != b'"' && after[1] != b'\\') {
+            return None;
+        }
+        output.push(after[1]);
+        rest = after.split_at(2).1;
+    }
+}
+
+/// RFC 9651, section 4.2.7: Parsing a Byte Sequence. It begins after the first colon.
+pub(crate) fn byte_sequence(text: &[u8]) -> Option<(Vec<u8>, &[u8])>
+    ensures { specs.seen result ≡ specs.byte_sequence (58 ∷ text.now) }
+{
+    let (content, after) = text.split_at(content_len(text));
+    if after.len() == 0 {
+        return None;
+    }
+    let bytes = base64::decode(content)?;
+    Some((bytes, after.split_at(1).1))
+}
+
+/// RFC 9651, section 4.2.8: Parsing a Boolean. It begins after the `?`.
+#[inline]
+pub(crate) fn boolean(text: &[u8]) -> Option<(bool, &[u8])>
+    ensures { specs.seen result ≡ specs.boolean (63 ∷ text.now) }
+{
+    if text.len() == 0 || (text[0] != b'0' && text[0] != b'1') {
+        return None;
+    }
+    Some((text[0] == b'1', text.split_at(1).1))
+}
+
+/// The number that `0` to `9` or `a` to `f` stands for, or 255.
+#[inline]
+fn hex_value(c: u8) -> u8
+    ensures { result ≡ cond (specs.is_hex c) (specs.hex_value c) 255 }
+{
+    if is_digit(c) {
+        c - b'0'
+    } else if c >= b'a' && c <= b'f' {
+        c - 87
+    } else {
+        255
+    }
+}
+
+/// RFC 9651, section 4.2.10: Parsing a Display String. It begins after the `%`.
+pub(crate) fn display_string(text: &[u8]) -> Option<(String, &[u8])>
+    ensures { specs.seen result ≡ specs.display_string (37 ∷ text.now) }
+{
+    if text.len() == 0 || text[0] != b'"' {
+        return None;
+    }
+    let mut output = Vec::new();
+    let mut rest = text.split_at(1).1;
+    'parts: loop {
+        let (plain, after) = rest.split_at(unescaped_len(rest));
+        output.extend_from_bytes(plain);
+        if after.len() == 0 {
+            return None;
+        }
+        if after[0] == b'"' {
+            let Ok(output) = String::from_utf8(output) else { return None };
+            return Some((output, after.split_at(1).1));
+        }
+        if after[0] != b'%' || after.len() < 3 {
+            return None;
+        }
+        let (first, second) = (hex_value(after[1]), hex_value(after[2]));
+        if first == 255 || second == 255 {
+            return None;
+        }
+        output.push(first * 16 + second);
+        rest = after.split_at(3).1;
+    }
+}

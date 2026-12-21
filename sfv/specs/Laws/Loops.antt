@@ -1,0 +1,168 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `while body` runs `body` as often as it is needed: for each body of `Parsing`, a loop is its body, which goes on with
+-- the loop. So the number of passes that `while` counts never stops a loop early.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.sfv.specs.Common use
+    Loop, Parsed, and_then, is_empty, passes, put, starts, while, without_first
+from Rattle.sfv.specs.Laws.Taking use
+    Ends, Took, after_member-took, char-took, dictionary_member-ends, item-ends, key-ends,
+    list_member-ends, parameter_value-ends, skip_sp-took, took-both, took-less, took-shorter
+from Rattle.sfv.specs.Parsing use
+    Dictionary, Parameters, after_member, dictionary_member, inner_list_body, inner_list_end, item,
+    key, list_member, members_body, parameter_value, parameters_body, skip_sp
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A body that goes on only with less input
+abbrev pub Shrinks : {S A : Type 0} → (Loop S A → Loop S A) → Type 0
+Shrinks {S = S} {A = A} body =
+    (again other : Loop S A) (input : List ℕ) (state : S)
+    → ((rest : List ℕ) (next : S) → length rest < length input → again rest next ≡ other rest next)
+    → body again input state ≡ body other input state
+
+enough : {S A : Type 0} (body : Loop S A → Loop S A)
+    → Shrinks body
+    → (m n : ℕ) (input : List ℕ) (state : S) → length input < m
+    → length input < n
+    → passes body m input state ≡ passes body n input state
+enough _ _ zero _ _ _ few _ = absurd omega
+enough _ _ (suc _) zero _ _ _ few = absurd omega
+enough body shrinks (suc m) (suc n) input state m_enough n_enough =
+    shrinks (passes body m) (passes body n) input state λ rest next shorter.
+      enough body shrinks m n rest next (omega only (shorter, m_enough))
+        (omega only (shorter, n_enough))
+
+pub while-is : {S A : Type 0} (body : Loop S A → Loop S A)
+    → Shrinks body
+    → (input : List ℕ) (state : S) → while body input state ≡ body (while body) input state
+while-is body shrinks input state =
+    shrinks (passes body (length input)) (while body) input state λ rest next shorter.
+      enough body shrinks (length input) (suc (length rest)) rest next shorter omega
+
+-- ---- Each body
+
+same-then :
+    {A B : Type 0} (least : ℕ) (input : List ℕ) (step : Parsed A)
+    (one other : A × List ℕ → Option B)
+    → Ends least input step
+    → ((value : A) (rest : List ℕ)
+        → Took least input rest
+        → one (value, rest) ≡ other (value, rest))
+    → and_then step one ≡ and_then step other
+same-then _ _ none _ _ _ _ = refl
+same-then _ _ (some (value, rest)) _ _ took same = same value rest took
+
+same-if : {A : Type 0} (test : Bool) (one other no_step : A)
+    → (test ≡ true → one ≡ other)
+    → cond test one no_step ≡ cond test other no_step
+same-if true _ _ _ same = same refl
+same-if false _ _ _ _ = refl
+
+same-else : {A : Type 0} (test : Bool) (yes_step one other : A)
+    → (test ≡ false → one ≡ other)
+    → cond test yes_step one ≡ cond test yes_step other
+same-else true _ _ _ _ = refl
+same-else false _ _ _ same = same refl
+
+pub parameters-shrinks : Shrinks parameters_body
+parameters-shrinks again other input params same = same-if (starts (eqb 59) input) _ _ _ λ here.
+    let start : Took 1 input (skip_sp (without_first input)) =
+      took-both 1 0 input (without_first input) _ (char-took 59 input omega here)
+        (skip_sp-took (without_first input)) in
+    same-then 1 (skip_sp (without_first input)) (key (skip_sp (without_first input))) _ _
+      (key-ends (skip_sp (without_first input)))
+      λ name rest first.
+        same-then 0 rest (parameter_value rest) _ _ (parameter_value-ends rest)
+          λ value after second. same after (put name value params) (
+            took-shorter input after (
+              took-less 2 1 input after omega (
+                took-both 1 1 input (skip_sp (without_first input)) after start
+                  (took-both 1 0 (skip_sp (without_first input)) rest after first second))))
+
+pub inner_list-shrinks : Shrinks inner_list_body
+inner_list-shrinks again other input items same = same-else (is_empty input) _ _ _ λ _.
+    same-else (starts (eqb 41) (skip_sp input)) _ _ _ λ _.
+      same-then 1 (skip_sp input) (item (skip_sp input)) _ _ (item-ends (skip_sp input))
+        λ value rest took. same-if (starts (λ c. eqb c 32 || eqb c 41) rest) _ _ _ λ _.
+          same rest (items ++ [ value ]) (
+            took-shorter input rest
+              (took-both 0 1 input (skip_sp input) rest (skip_sp-took input) took))
+
+pub members-shrinks : {S : Type 0} (member : List ℕ → S → Parsed S)
+    → ((input : List ℕ) (members : S) → Ends 1 input (member input members))
+    → Shrinks (members_body member)
+members-shrinks {S = S} member ends again other input members same =
+    same-else (is_empty input) _ _ _ λ _.
+      same-then 1 input (member input members) _ _ (ends input members)
+        λ next rest took. goes next rest took (after_member rest) refl
+  where
+    goes : (next : S) (rest : List ℕ)
+        → Took 1 input rest
+        → (after : Option (List ℕ)) → after_member rest ≡ after
+        → and_then after (λ rest. again rest next) ≡ and_then after λ rest. other rest next
+    goes _ _ _ none _ = refl
+    goes next rest took (some later) is = same later next (
+        took-shorter input later
+          (took-both 1 0 input rest later took (after_member-took rest later is)))
+
+-- ---- The loops, by names that don't unfold
+
+pub parameters_from : List ℕ → Parameters → Parsed Parameters
+parameters_from = while parameters_body
+
+pub parameters_from-is : (input : List ℕ) (params : Parameters)
+    → parameters_from input params ≡ parameters_body parameters_from input params
+unfolding parameters_from
+parameters_from-is = while-is parameters_body parameters-shrinks
+
+pub items_from : List ℕ → List Item → Parsed InnerList
+items_from = while inner_list_body
+
+pub items_from-is : (input : List ℕ) (items : List Item)
+    → items_from input items ≡ inner_list_body items_from input items
+unfolding items_from
+items_from-is = while-is inner_list_body inner_list-shrinks
+
+pub list_from : List ℕ → List ListEntry → Parsed (List ListEntry)
+list_from = while (members_body list_member)
+
+pub list_from-is : (input : List ℕ) (members : List ListEntry)
+    → list_from input members ≡ members_body list_member list_from input members
+unfolding list_from
+list_from-is = while-is (members_body list_member) (members-shrinks list_member list_member-ends)
+
+pub dictionary_from : List ℕ → Dictionary → Parsed Dictionary
+dictionary_from = while (members_body dictionary_member)
+
+pub dictionary_from-is : (input : List ℕ) (members : Dictionary)
+    → dictionary_from input members ≡ members_body dictionary_member dictionary_from input members
+unfolding dictionary_from
+dictionary_from-is =
+    while-is (members_body dictionary_member)
+      (members-shrinks dictionary_member dictionary_member-ends)
+
+-- What `Parsing` calls by their names
+pub parameters-start : (input : List ℕ) → while parameters_body input [] ≡ parameters_from input []
+unfolding parameters_from
+parameters-start _ = refl
+
+pub items-start : (input : List ℕ) → while inner_list_body input [] ≡ items_from input []
+unfolding items_from
+items-start _ = refl
+
+pub list-start : (input : List ℕ) → while (members_body list_member) input [] ≡ list_from input []
+unfolding list_from
+list-start _ = refl
+
+pub dictionary-start :
+    (input : List ℕ) → while (members_body dictionary_member) input [] ≡ dictionary_from input []
+unfolding dictionary_from
+dictionary-start _ = refl

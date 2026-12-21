@@ -1,0 +1,15 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows from the definitions, for callers.
+
+pub mod Runs
+pub mod Taking
+pub mod Loops
+pub mod Digits
+pub mod Quoted
+pub mod Adding
+pub mod Ascii
+pub mod BareItems
+pub mod RoundTrip
+pub mod Parsed

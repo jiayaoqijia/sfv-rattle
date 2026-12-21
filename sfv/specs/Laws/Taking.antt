@@ -1,0 +1,667 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Each algorithm for parsing takes ASCII characters from the front of its input, and most take at least one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.sfv.specs.Base64 use
+    decode, decode_groups, last_group, one_byte, padding, three_bytes, two_bytes, value
+from Rattle.sfv.specs.Characters use
+    is_alpha, is_ascii, is_digit, is_key, is_lcalpha, is_ows, is_printable, is_sp, is_token,
+    starts_key, starts_token
+from Rattle.sfv.specs.Common use
+    Loop, Parsed, all, and_then, behind, front, is_empty, passes, put, starts, while, without_first
+from Rattle.sfv.specs.Laws.Runs use all-both, all-implies, front-all, front-behind
+from Rattle.sfv.specs.Parsing use
+    Any, Awaits, Dictionary, First, Parameters, Second, after_member, bare_item, boolean,
+    byte_sequence, date, dictionary, dictionary_member, dictionary_value, display_loop,
+    display_string, hex_value, in_item, in_list, inner_list, inner_list_body, inner_list_end,
+    is_hex, is_no_colon, item, item_or_inner_list, key, list, list_member, members_body, number,
+    number_loop, number_value, only_integer, parameter_value, parameters, parameters_body, skip_ows,
+    skip_sp, string, string_loop, tagged, token, unsigned_number
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What is left after taking at least so many characters, all of them ASCII
+abbrev pub Took : (least : ℕ) (input rest : List ℕ) → Type 0
+Took least input rest =
+    (used : List ℕ) × (input ≡ used ++ rest) × (all is_ascii used ≡ true) × (least ≤ length used)
+
+pub nothing-took : (input : List ℕ) → Took 0 input input
+nothing-took input = ([], refl, refl, omega)
+
+pub took-both : (m n : ℕ) (a b c : List ℕ) → Took m a b → Took n b c → Took (m + n) a c
+took-both m n a b c (first, is, ascii, long) (second, is', ascii', long') = (first ++ second,
+    is ∙ ap (λ it. first ++ it) is' ∙ sym (append_assoc first second c),
+    all-both is_ascii first second ∙ grind only (ascii, ascii'),
+    omega only (length-append first second, long, long'))
+
+pub took-less : (m n : ℕ) (a b : List ℕ) → n ≤ m → Took m a b → Took n a b
+took-less m n a b fewer (used, is, ascii, long) = (used, is, ascii, omega only (fewer, long))
+
+pub took-shorter : (a b : List ℕ) → Took 1 a b → length b < length a
+took-shorter a b (used, is, _, long) = omega only (ap length is, length-append used b, long)
+
+pub took-at-most : (least : ℕ) (a b : List ℕ) → Took least a b → length b ≤ length a
+took-at-most _ a b (used, is, _, _) = omega only (ap length is, length-append used b)
+
+pub took-all :
+    (least : ℕ) (a b : List ℕ) → Took least a b → all is_ascii b ≡ true → all is_ascii a ≡ true
+took-all _ a b (used, is, ascii, _) rest =
+    ap (all is_ascii) is ∙ all-both is_ascii used b ∙ grind only (ascii, rest)
+
+-- ---- What a step gives
+
+abbrev pub Ends : {A : Type 0} (least : ℕ) (input : List ℕ) → Parsed A → Type 0
+Ends _ _ none = Unit {0}
+Ends least input (some (_, rest)) = Took least input rest
+
+pub ends-is :
+    {A : Type 0} (least : ℕ) (input : List ℕ) (step : Parsed A) (value : A) (rest : List ℕ)
+    → Ends least input step
+    → step ≡ some (value, rest)
+    → Took least input rest
+ends-is least input step value rest ends is = subst (Ends least input) is ends
+
+pub ends-less : {A : Type 0} (m n : ℕ) (input : List ℕ) (step : Parsed A)
+    → n ≤ m
+    → Ends m input step
+    → Ends n input step
+ends-less _ _ _ none _ _ = tt
+ends-less m n input (some (_, rest)) fewer took = took-less m n input rest fewer took
+
+-- After what an earlier step took
+pub ends-later : {A : Type 0} (m n : ℕ) (input middle : List ℕ) (step : Parsed A)
+    → Took m input middle
+    → Ends n middle step
+    → Ends (m + n) input step
+ends-later _ _ _ _ none _ _ = tt
+ends-later m n input middle (some (_, rest)) first second =
+    took-both m n input middle rest first second
+
+pub ends-then :
+    {A B : Type 0} (m n : ℕ) (input : List ℕ) (step : Parsed A) (next : A × List ℕ → Parsed B)
+    → Ends m input step
+    → ((value : A) (rest : List ℕ) → Ends n rest (next (value, rest)))
+    → Ends (m + n) input (and_then step next)
+ends-then _ _ _ none _ _ _ = tt
+ends-then m n input (some (value, rest)) next first second =
+    ends-later m n input rest (next (value, rest)) first (second value rest)
+
+pub ends-if : {A : Type 0} (least : ℕ) (input : List ℕ) (test : Bool) (yes_step no_step : Parsed A)
+    → (test ≡ true → Ends least input yes_step)
+    → (test ≡ false → Ends least input no_step)
+    → Ends least input (cond test yes_step no_step)
+ends-if _ _ true _ _ yes_ends _ = yes_ends refl
+ends-if _ _ false _ _ _ no_ends = no_ends refl
+
+-- ---- Steps
+
+ascii_run : (is : ℕ → Bool) (input : List ℕ)
+    → ((c : ℕ) → is c ≡ true → is_ascii c ≡ true)
+    → Took 0 input (behind is input)
+ascii_run is input ascii = (front is input, sym (front-behind is input),
+    all-implies is is_ascii (front is input) ascii (front-all is input), omega)
+
+pub skip_sp-took : (input : List ℕ) → Took 0 input (skip_sp input)
+skip_sp-took input = ascii_run is_sp input λ c is. grind only is
+
+pub skip_ows-took : (input : List ℕ) → Took 0 input (skip_ows input)
+skip_ows-took input = ascii_run is_ows input λ c is. grind only is
+
+pub first-took : (is : ℕ → Bool) (input : List ℕ)
+    → starts is input ≡ true
+    → ((c : ℕ) → is c ≡ true → is_ascii c ≡ true)
+    → Took 1 input (without_first input)
+first-took is [] none_is _ = absurd (grind only none_is)
+first-took is (c ∷ rest) here ascii = ([ c ], refl, grind only (ascii c here), omega)
+
+-- A character by its code
+pub char-took : (c : ℕ) (input : List ℕ)
+    → c < 128
+    → starts (eqb c) input ≡ true
+    → Took 1 input (without_first input)
+char-took c input small here = first-took (eqb c) input here λ d is. grind only (is, small)
+
+-- ---- Section 4.2.3.1: bare items
+
+run-ends : (first is : ℕ → Bool) (input : List ℕ)
+    → ((c : ℕ) → first c ≡ true → is c ≡ true)
+    → ((c : ℕ) → is c ≡ true → is_ascii c ≡ true)
+    → Ends 1 input (cond (starts first input) (some (front is input, behind is input)) none)
+run-ends _ _ [] _ _ = tt
+run-ends first is (c ∷ rest) covers ascii =
+    ends-if 1 (c ∷ rest) (first c) (some (front is (c ∷ rest), behind is (c ∷ rest))) none
+      (λ here. (front is (c ∷ rest), sym (front-behind is (c ∷ rest)),
+        all-implies is is_ascii (front is (c ∷ rest)) ascii (front-all is (c ∷ rest)),
+        some_first (covers c here)))
+      λ _. tt
+  where
+    some_first : is c ≡ true → 1 ≤ length (front is (c ∷ rest))
+    some_first here = grind only here
+
+pub key-ends : (input : List ℕ) → Ends 1 input (key input)
+key-ends input = run-ends starts_key is_key input (λ c is. grind only is) λ c is. grind only is
+
+pub token-ends : (input : List ℕ) → Ends 1 input (token input)
+token-ends input =
+    run-ends starts_token is_token input (λ c is. grind only is) λ c is. grind only is
+
+-- One more character before what a loop takes
+one_more : {A : Type 0} (c : ℕ) (rest : List ℕ) (step : Parsed A)
+    → is_ascii c ≡ true
+    → Ends 0 rest step
+    → Ends 0 (c ∷ rest) step
+one_more c rest step ascii ends =
+    ends-less 1 0 (c ∷ rest) step omega
+      (ends-later 1 0 (c ∷ rest) rest step ([ c ], refl, grind only ascii, omega) ends)
+
+number_loop-ends :
+    (is_decimal : Bool) (input number : List ℕ) → Ends 0 input (number_loop is_decimal input number)
+number_loop-ends _ [] _ = ([], refl, refl, omega)
+number_loop-ends is_decimal (c ∷ rest) number =
+    ends-if 0 (c ∷ rest) (is_digit c) _ _
+      (λ digit.
+        ends-if 0 (c ∷ rest) (ltb (cond is_decimal 16 15) (length (number ++ [ c ]))) none
+          (number_loop is_decimal rest (number ++ [ c ])) (λ _. tt)
+          λ _.
+            one_more c rest (number_loop is_decimal rest (number ++ [ c ])) (grind only digit)
+              (number_loop-ends is_decimal rest (number ++ [ c ])))
+      λ _.
+        ends-if 0 (c ∷ rest) (not is_decimal && eqb c 46) _ _
+          (λ point.
+            ends-if 0 (c ∷ rest) (ltb 12 (length number)) none
+              (number_loop true rest (number ++ [ 46 ])) (λ _. tt)
+              λ _.
+                one_more c rest (number_loop true rest (number ++ [ 46 ])) (grind only point)
+                  (number_loop-ends true rest (number ++ [ 46 ])))
+          λ _. nothing-took (c ∷ rest)
+
+-- A loop on input that isn't empty and starts with a digit takes that.
+number_loop-first : (c : ℕ) (rest : List ℕ)
+    → is_digit c ≡ true
+    → Ends 1 (c ∷ rest) (number_loop false (c ∷ rest) [])
+number_loop-first c rest digit = subst (Ends 1 (c ∷ rest)) (sym is) (
+    ends-later 1 0 (c ∷ rest) rest (number_loop false rest [ c ])
+      ([ c ], refl, grind only digit, omega) (number_loop-ends false rest [ c ]))
+  where
+    is : number_loop false (c ∷ rest) [] ≡ number_loop false rest [ c ]
+    is = rw digit refl
+
+-- A step that keeps what is left
+ends-keeps : {A B : Type 0} (least : ℕ) (input : List ℕ) (step : Parsed A) (make : A → Option B)
+    → Ends least input step
+    → Ends least input (and_then step λ it. and_then (make it.0) λ value. some (value, it.1))
+ends-keeps _ _ none _ _ = tt
+ends-keeps {B = B} least input (some (value, rest)) make took = go (make value)
+  where
+    go : (made : Option B) → Ends least input (and_then made λ value. some (value, rest))
+    go none = tt
+    go (some _) = took
+
+unsigned_number-ends : (sign : ℤ) (input : List ℕ) → Ends 1 input (unsigned_number sign input)
+unsigned_number-ends _ [] = tt
+unsigned_number-ends sign (c ∷ rest) =
+    ends-if 1 (c ∷ rest) (is_digit c) _ none
+      (λ digit.
+        ends-keeps 1 (c ∷ rest) (number_loop false (c ∷ rest) []) (number_value sign)
+          (number_loop-first c rest digit))
+      λ _. tt
+
+pub number-ends : (input : List ℕ) → Ends 1 input (number input)
+number-ends input =
+    ends-if 1 input (starts (eqb 45) input) _ _
+      (λ minus. ends-less 2 1 input _ omega (
+        ends-later 1 1 input (without_first input)
+          (unsigned_number (negsuc 0) (without_first input)) (char-took 45 input omega minus)
+          (unsigned_number-ends (negsuc 0) (without_first input))))
+      λ _. unsigned_number-ends (pos 1) input
+
+string_loop-ends :
+    (is_escaped : Bool) (input output : List ℕ) → Ends 0 input (string_loop is_escaped input output)
+string_loop-ends true [] _ = tt
+string_loop-ends false [] _ = tt
+string_loop-ends true (c ∷ rest) output =
+    ends-if 0 (c ∷ rest) (eqb c 34 || eqb c 92) _ none
+      (λ is. one_more c rest _ (grind only is) (string_loop-ends false rest (output ++ [ c ])))
+      λ _. tt
+string_loop-ends false (c ∷ rest) output =
+    ends-if 0 (c ∷ rest) (eqb c 92) _ _
+      (λ is. one_more c rest _ (grind only is) (string_loop-ends true rest output))
+      λ _.
+        ends-if 0 (c ∷ rest) (eqb c 34) _ _ (λ is. ([ c ], refl, grind only is, omega))
+          λ _.
+            ends-if 0 (c ∷ rest) (is_printable c) _ none
+              (λ is.
+                one_more c rest _ (grind only is) (string_loop-ends false rest (output ++ [ c ])))
+              λ _. tt
+
+-- After a first character `c`, at least that is taken.
+ends-after : {A : Type 0} (c : ℕ) (input : List ℕ) (step : Parsed A)
+    → c < 128
+    → starts (eqb c) input ≡ true
+    → Ends 0 (without_first input) step
+    → Ends 1 input step
+ends-after c input step small here ends =
+    ends-later 1 0 input (without_first input) step (char-took c input small here) ends
+
+pub string-ends : (input : List ℕ) → Ends 1 input (string input)
+string-ends input =
+    ends-if 1 input (starts (eqb 34) input) _ none
+      (λ here. ends-after 34 input _ omega here (string_loop-ends false (without_first input) []))
+      λ _. tt
+
+-- ---- Byte Sequences
+
+value-ascii : (c : ℕ) (rest : List ℕ)
+    → all is_ascii rest ≡ true
+    → ((v : ℕ) × (value c ≡ some v)) ⊎ (c ≡ 61)
+    → all is_ascii (c ∷ rest) ≡ true
+value-ascii c rest later (inl (v, is)) = grind only (later, small c v is)
+  where
+    small : (c v : ℕ) → value c ≡ some v → is_ascii c ≡ true
+    small c v is = grind_qf only is
+value-ascii c rest later (inr is) = grind only (later, is)
+
+-- A step that gives something had an earlier one that did.
+then-some : {A B : Type 0} (step : Option A) (next : A → Option B) (b : B)
+    → and_then step next ≡ some b
+    → (a : A) × (step ≡ some a) × (next a ≡ some b)
+then-some none _ _ is = absurd (cc only is)
+then-some (some a) _ _ is = (a, refl, is)
+
+three-ascii : (a b c d : ℕ) (bytes : List ℕ)
+    → three_bytes a b c d ≡ some bytes
+    → (rest : List ℕ) → all is_ascii rest ≡ true
+    → all is_ascii (a ∷ b ∷ c ∷ d ∷ rest) ≡ true
+three-ascii a b c d bytes is rest later =
+    let first = then-some (value a) _ bytes is in
+    let second = then-some (value b) _ bytes first.2 in
+    let third = then-some (value c) _ bytes second.2 in
+    let fourth = then-some (value d) _ bytes third.2 in
+    value-ascii a (b ∷ c ∷ d ∷ rest)
+      (value-ascii b (c ∷ d ∷ rest)
+        (value-ascii c (d ∷ rest) (value-ascii d rest later (inl (fourth.0, fourth.1)))
+          (inl (third.0, third.1)))
+        (inl (second.0, second.1)))
+      (inl (first.0, first.1))
+
+two-ascii : (a b c : ℕ) (bytes : List ℕ)
+    → two_bytes a b c ≡ some bytes
+    → all is_ascii [ a, b, c, 61 ] ≡ true
+two-ascii a b c bytes is =
+    let first = then-some (value a) _ bytes is in
+    let second = then-some (value b) _ bytes first.2 in
+    let third = then-some (value c) _ bytes second.2 in
+    value-ascii a [ b, c, 61 ]
+      (value-ascii b [ c, 61 ] (value-ascii c [ 61 ] refl (inl (third.0, third.1)))
+        (inl (second.0, second.1)))
+      (inl (first.0, first.1))
+
+one-ascii :
+    (a b : ℕ) (bytes : List ℕ) → one_byte a b ≡ some bytes → all is_ascii [ a, b, 61, 61 ] ≡ true
+one-ascii a b bytes is =
+    let first = then-some (value a) _ bytes is in
+    let second = then-some (value b) _ bytes first.2 in
+    value-ascii a [ b, 61, 61 ] (value-ascii b [ 61, 61 ] refl (inl (second.0, second.1)))
+      (inl (first.0, first.1))
+
+last-ascii : (a b c d : ℕ) (bytes : List ℕ)
+    → last_group a b c d ≡ some bytes
+    → all is_ascii [ a, b, c, d ] ≡ true
+last-ascii a b c d bytes is = go (eqb d 61) (eqb c 61) refl refl
+  where
+    go : (d_pads c_pads : Bool)
+        → eqb d 61 ≡ d_pads
+        → eqb c 61 ≡ c_pads
+        → all is_ascii [ a, b, c, d ] ≡ true
+    go true true at_d at_c =
+        let same_d : d ≡ 61 = grind only at_d in
+        let same_c : c ≡ 61 = grind only at_c in
+        let it : one_byte a b ≡ some bytes = sym (rw (at_d, at_c) refl) ∙ is in
+        rw (same_d, same_c) (one-ascii a b bytes it)
+    go true false at_d at_c =
+        let same_d : d ≡ 61 = grind only at_d in
+        let it : two_bytes a b c ≡ some bytes = sym (rw (at_d, at_c) refl) ∙ is in
+        rw same_d (two-ascii a b c bytes it)
+    go false _ at_d _ =
+        let it : three_bytes a b c d ≡ some bytes = sym (rw at_d refl) ∙ is in
+        three-ascii a b c d bytes it [] refl
+
+groups-ascii : (text bytes : List ℕ) → decode_groups text ≡ some bytes → all is_ascii text ≡ true
+groups-ascii [] _ _ = refl
+groups-ascii [ a ] _ is = absurd (cc only is)
+groups-ascii [ a, b ] _ is = absurd (cc only is)
+groups-ascii [ a, b, c ] _ is = absurd (cc only is)
+groups-ascii [ a, b, c, d ] bytes is = last-ascii a b c d bytes is
+groups-ascii (a ∷ b ∷ c ∷ d ∷ e ∷ rest) bytes is =
+    let first = then-some (three_bytes a b c d) _ bytes is in
+    let second = then-some (decode_groups (e ∷ rest)) _ bytes first.2 in
+    three-ascii a b c d first.0 first.1 (e ∷ rest) (groups-ascii (e ∷ rest) second.0 second.1)
+
+decode-ascii : (content bytes : List ℕ) → decode content ≡ some bytes → all is_ascii content ≡ true
+decode-ascii content bytes is =
+    let both : (all is_ascii content && all is_ascii (padding (length content))) ≡ true =
+      sym (all-both is_ascii content (padding (length content)))
+      ∙ groups-ascii (content ++ padding (length content)) bytes is in
+    grind only both
+
+-- What comes after the content is the colon.
+at_colon : (text : List ℕ)
+    → is_empty (behind is_no_colon text) ≡ false
+    → starts (eqb 58) (behind is_no_colon text) ≡ true
+at_colon [] none_is = absurd (grind only none_is)
+at_colon (d ∷ text) some_is = grind only (some_is, at_colon text)
+
+pub byte_sequence-ends : (input : List ℕ) → Ends 1 input (byte_sequence input)
+byte_sequence-ends input = ends-if 1 input (starts (eqb 58) input) _ none after λ _. tt
+  where
+    text : List ℕ
+    text = without_first input
+
+    after :
+        starts (eqb 58) input ≡ true
+        → Ends 1 input (
+            cond (is_empty (behind is_no_colon text)) none (
+              and_then
+                (decode (front is_no_colon text))
+                λ bytes. some (bytes, without_first (behind is_no_colon text))))
+    after here =
+        ends-if 1 input (is_empty (behind is_no_colon text)) none _ (λ _. tt)
+          λ more. go more (decode (front is_no_colon text)) refl
+      where
+        go :
+            is_empty (behind is_no_colon text) ≡ false
+            → (decoded : Option (List ℕ)) → decode (front is_no_colon text) ≡ decoded
+            → Ends 1 input
+                (and_then decoded λ bytes. some (bytes, without_first (behind is_no_colon text)))
+        go _ none _ = tt
+        go more (some bytes) is = took-less 2 1 input _ omega (
+            took-both 1 1 input text _ (char-took 58 input omega here) (
+              took-both 0 1 text (behind is_no_colon text) _ (front is_no_colon text,
+                  sym (front-behind is_no_colon text),
+                  decode-ascii (front is_no_colon text) bytes is, omega)
+                (char-took 58 (behind is_no_colon text) omega (at_colon text more))))
+
+-- ---- Booleans, Dates and Display Strings
+
+pub boolean-ends : (input : List ℕ) → Ends 1 input (boolean input)
+boolean-ends input =
+    ends-if 1 input (starts (eqb 63) input) _ none
+      (λ here. ends-less 2 1 input _ omega (
+        ends-later 1 1 input (without_first input) _ (char-took 63 input omega here) (
+          ends-if 1 (without_first input) (starts (eqb 49) (without_first input)) _ _
+            (λ one. char-took 49 (without_first input) omega one)
+            λ _.
+              ends-if 1 (without_first input) (starts (eqb 48) (without_first input)) _ none
+                (λ zero. char-took 48 (without_first input) omega zero) λ _. tt)))
+      λ _. tt
+
+pub date-ends : (input : List ℕ) → Ends 1 input (date input)
+date-ends input =
+    ends-if 1 input (starts (eqb 64) input) _ none
+      (λ here. ends-after 64 input _ omega here (
+        ends-keeps 0 (without_first input) (number (without_first input)) only_integer (
+          ends-less 1 0 (without_first input) (number (without_first input)) omega
+            (number-ends (without_first input)))))
+      λ _. tt
+
+display_loop-ends :
+    (awaits : Awaits) (input output : List ℕ) → Ends 0 input (display_loop awaits input output)
+display_loop-ends Any [] _ = tt
+display_loop-ends First [] _ = tt
+display_loop-ends (Second _) [] _ = tt
+display_loop-ends First (c ∷ rest) output =
+    ends-if 0 (c ∷ rest) (is_hex c) _ none
+      (λ is.
+        one_more c rest _ (grind only is) (display_loop-ends (Second (hex_value c)) rest output))
+      λ _. tt
+display_loop-ends (Second first) (c ∷ rest) output =
+    ends-if 0 (c ∷ rest) (is_hex c) _ none
+      (λ is.
+        one_more c rest _ (grind only is)
+          (display_loop-ends Any rest (output ++ [ first * 16 + hex_value c ])))
+      λ _. tt
+display_loop-ends Any (c ∷ rest) output =
+    ends-if 0 (c ∷ rest) (is_printable c) _ none
+      (λ is.
+        ends-if 0 (c ∷ rest) (eqb c 37) _ _
+          (λ _. one_more c rest _ (grind only is) (display_loop-ends First rest output))
+          λ _.
+            ends-if 0 (c ∷ rest) (eqb c 34) _ _
+              (λ _.
+                ends-if 0 (c ∷ rest) (is_utf8 output) _ none
+                  (λ _. ([ c ], refl, grind only is, omega)) λ _. tt)
+              λ _. one_more c rest _ (grind only is) (display_loop-ends Any rest (output ++ [ c ])))
+      λ _. tt
+
+pub display_string-ends : (input : List ℕ) → Ends 1 input (display_string input)
+display_string-ends input =
+    ends-if 1 input (starts (eqb 37) input && starts (eqb 34) (without_first input)) _ none
+      (λ both. ends-after 37 input _ omega (grind only both) (
+        ends-less 1 0 (without_first input) _ omega (
+          ends-after 34 (without_first input) _ omega (grind only both)
+            (display_loop-ends Any (without_first (without_first input)) []))))
+      λ _. tt
+
+-- ---- Section 4.2.3.1
+
+tagged-ends : {A : Type 0} (least : ℕ) (input : List ℕ) (make : A → BareItem) (step : Parsed A)
+    → Ends least input step
+    → Ends least input (tagged make step)
+tagged-ends _ _ _ none _ = tt
+tagged-ends _ _ _ (some _) took = took
+
+pub bare_item-ends : (input : List ℕ) → Ends 1 input (bare_item input)
+bare_item-ends input =
+    ends-if 1 input (starts (λ c. eqb c 45 || is_digit c) input) _ _ (λ _. number-ends input)
+      λ _.
+        ends-if 1 input (starts (eqb 34) input) _ _
+          (λ _. tagged-ends 1 input BareItem.String (string input) (string-ends input))
+          λ _.
+            ends-if 1 input (starts starts_token input) _ _
+              (λ _. tagged-ends 1 input BareItem.Token (token input) (token-ends input))
+              λ _.
+                ends-if 1 input (starts (eqb 58) input) _ _
+                  (λ _.
+                    tagged-ends 1 input BareItem.ByteSequence (byte_sequence input)
+                      (byte_sequence-ends input))
+                  λ _.
+                    ends-if 1 input (starts (eqb 63) input) _ _
+                      (λ _.
+                        tagged-ends 1 input BareItem.Boolean (boolean input) (boolean-ends input))
+                      λ _.
+                        ends-if 1 input (starts (eqb 64) input) _ _ (λ _. date-ends input)
+                          λ _.
+                            ends-if 1 input (starts (eqb 37) input) _ none
+                              (λ _.
+                                tagged-ends 1 input BareItem.DisplayString (display_string input)
+                                  (display_string-ends input))
+                              λ _. tt
+
+-- ---- Loops
+
+-- If what goes on takes only ASCII, so does the loop.
+passes-ends : {S A : Type 0} (body : Loop S A → Loop S A)
+    → ((again : Loop S A)
+        → ((input : List ℕ) (state : S) → Ends 0 input (again input state))
+        → (input : List ℕ) (state : S) → Ends 0 input (body again input state))
+    → (count : ℕ) (input : List ℕ) (state : S) → Ends 0 input (passes body count input state)
+passes-ends _ _ zero _ _ = tt
+passes-ends body keeps (suc count) input state =
+    keeps (passes body count) (passes-ends body keeps count) input state
+
+pub parameter_value-ends : (input : List ℕ) → Ends 0 input (parameter_value input)
+parameter_value-ends input =
+    ends-if 0 input (starts (eqb 61) input) _ _
+      (λ here. ends-less 1 0 input _ omega (
+        ends-after 61 input _ omega here
+          (ends-less 1 0 (without_first input) _ omega (bare_item-ends (without_first input)))))
+      λ _. nothing-took input
+
+pub parameters-ends : (input : List ℕ) → Ends 0 input (parameters input)
+parameters-ends input = passes-ends parameters_body keeps (suc (length input)) input []
+  where
+    keeps : (again : Loop Parameters Parameters)
+        → ((input : List ℕ) (params : Parameters) → Ends 0 input (again input params))
+        → (input : List ℕ) (params : Parameters) → Ends 0 input (parameters_body again input params)
+    keeps again ends input params =
+        ends-if 0 input (starts (eqb 59) input) _ _
+          (λ here. ends-less 2 0 input _ omega (
+            ends-later 1 1 input (skip_sp (without_first input)) _
+              (took-both 1 0 input (without_first input) _ (char-took 59 input omega here)
+                (skip_sp-took (without_first input)))
+              (ends-then 1 0 _ (key (skip_sp (without_first input))) _
+                (key-ends (skip_sp (without_first input)))
+                λ name rest.
+                  ends-then 0 0 rest (parameter_value rest) _ (parameter_value-ends rest)
+                    λ value rest. ends rest (put name value params))))
+          λ _. nothing-took input
+
+pub item-ends : (input : List ℕ) → Ends 1 input (item input)
+item-ends input = ends-then 1 0 input (bare_item input) _ (bare_item-ends input) λ value rest.
+    ends-then 0 0 rest (parameters rest) _ (parameters-ends rest) λ params rest. nothing-took rest
+
+pub inner_list-ends : (input : List ℕ) → Ends 1 input (inner_list input)
+inner_list-ends input =
+    ends-if 1 input (starts (eqb 40) input) _ none
+      (λ here. ends-after 40 input _ omega here (
+        passes-ends inner_list_body keeps (suc (length (without_first input))) (without_first input)
+          []))
+      λ _. tt
+  where
+    keeps : (again : Loop (List Item) InnerList)
+        → ((input : List ℕ) (items : List Item) → Ends 0 input (again input items))
+        → (input : List ℕ) (items : List Item) → Ends 0 input (inner_list_body again input items)
+    keeps again ends input items =
+        ends-if 0 input (is_empty input) none _ (λ _. tt)
+          λ _. ends-later 0 0 input (skip_sp input) _ (skip_sp-took input) (
+            ends-if 0 (skip_sp input) (starts (eqb 41) (skip_sp input)) _ _
+              (λ here. ends-less 1 0 (skip_sp input) _ omega (
+                ends-after 41 (skip_sp input) _ omega here (
+                  ends-then 0 0 (without_first (skip_sp input))
+                    (parameters (without_first (skip_sp input))) _
+                    (parameters-ends (without_first (skip_sp input)))
+                    λ params rest. nothing-took rest)))
+              λ _. ends-less 1 0 (skip_sp input) _ omega (
+                ends-then 1 0 (skip_sp input) (item (skip_sp input)) _ (item-ends (skip_sp input))
+                  λ value rest.
+                    ends-if 0 rest (starts (λ c. eqb c 32 || eqb c 41) rest) _ none
+                      (λ _. ends rest (items ++ [ value ])) λ _. tt))
+
+pub item_or_inner_list-ends : (input : List ℕ) → Ends 1 input (item_or_inner_list input)
+item_or_inner_list-ends input =
+    ends-if 1 input (starts (eqb 40) input) _ _
+      (λ _. list-kept (inner_list input) (inner_list-ends input))
+      λ _. item-kept (item input) (item-ends input)
+  where
+    list-kept : (step : Parsed InnerList) → Ends 1 input step → Ends 1 input (in_list step)
+    list-kept none _ = tt
+    list-kept (some _) took = took
+
+    item-kept : (step : Parsed Item) → Ends 1 input step → Ends 1 input (in_item step)
+    item-kept none _ = tt
+    item-kept (some _) took = took
+
+pub dictionary_value-ends : (input : List ℕ) → Ends 0 input (dictionary_value input)
+dictionary_value-ends input =
+    ends-if 0 input (starts (eqb 61) input) _ _
+      (λ here. ends-less 1 0 input _ omega (
+        ends-after 61 input _ omega here (
+          ends-less 1 0 (without_first input) _ omega
+            (item_or_inner_list-ends (without_first input)))))
+      λ _.
+        ends-then 0 0 input (parameters input) _ (parameters-ends input)
+          λ params rest. nothing-took rest
+
+pub list_member-ends :
+    (input : List ℕ) (members : List ListEntry) → Ends 1 input (list_member input members)
+list_member-ends input members =
+    ends-then 1 0 input (item_or_inner_list input) _ (item_or_inner_list-ends input)
+      λ value rest. nothing-took rest
+
+pub dictionary_member-ends :
+    (input : List ℕ) (members : Dictionary) → Ends 1 input (dictionary_member input members)
+dictionary_member-ends input members =
+    ends-then 1 0 input (key input) _ (key-ends input) λ name rest.
+      ends-then 0 0 rest (dictionary_value rest) _ (dictionary_value-ends rest)
+        λ value rest. nothing-took rest
+
+-- What comes after a member, unless it isn't well-formed
+pub after_member-took : (input rest : List ℕ) → after_member input ≡ some rest → Took 0 input rest
+after_member-took input rest is =
+    go (is_empty spaces) (starts (eqb 44) spaces) (is_empty next) refl refl refl
+  where
+    spaces : List ℕ
+    spaces = skip_ows input
+
+    next : List ℕ
+    next = skip_ows (without_first spaces)
+
+    empty_is : (text : List ℕ) → is_empty text ≡ true → text ≡ []
+    empty_is [] _ = refl
+    empty_is (_ ∷ _) not_so = absurd (grind only not_so)
+
+    go : (ends has_comma ends' : Bool)
+        → is_empty spaces ≡ ends
+        → starts (eqb 44) spaces ≡ has_comma
+        → is_empty next ≡ ends'
+        → Took 0 input rest
+    go true _ _ e _ _ =
+        let same : some [] ≡ some rest = sym (rw e refl) ∙ is in
+        let nil : spaces ≡ rest = empty_is spaces e ∙ cc only same in
+        subst (Took 0 input) nil (skip_ows-took input)
+    go false false _ e c _ =
+        absurd let same : none ≡ some rest = sym (rw (e, c) refl) ∙ is in cc only same
+    go false true true e c e' =
+        absurd let same : none ≡ some rest = sym (rw (e, c, e') refl) ∙ is in cc only same
+    go false true false e c e' =
+        let same : some next ≡ some rest = sym (rw (e, c, e') refl) ∙ is in
+        let it : next ≡ rest = cc only same in
+        subst (Took 0 input) it (
+          took-less 1 0 input next omega (
+            took-both 0 1 input spaces next (skip_ows-took input) (
+              took-both 1 0 spaces (without_first spaces) next (char-took 44 spaces omega c)
+                (skip_ows-took (without_first spaces)))))
+
+members-ends : {S : Type 0} (member : List ℕ → S → Parsed S)
+    → ((input : List ℕ) (members : S) → Ends 1 input (member input members))
+    → (input : List ℕ) (members : S) → Ends 0 input (while (members_body member) input members)
+members-ends {S} member member-ends input members =
+    passes-ends (members_body member) keeps (suc (length input)) input members
+  where
+    keeps : (again : Loop S S)
+        → ((input : List ℕ) (members : S) → Ends 0 input (again input members))
+        → (input : List ℕ) (members : S) → Ends 0 input (members_body member again input members)
+    keeps again ends input members =
+        ends-if 0 input (is_empty input) _ _
+          (λ nothing. subst (λ it. Took 0 input it) (nil input nothing) (nothing-took input))
+          λ _. ends-less 1 0 input _ omega (
+            ends-then 1 0 input (member input members) _ (member-ends input members)
+              λ next rest. goes rest next (after_member rest) refl)
+      where
+        nil : (text : List ℕ) → is_empty text ≡ true → text ≡ []
+        nil [] _ = refl
+        nil (_ ∷ _) not_so = absurd (grind only not_so)
+
+        goes : (rest : List ℕ) (next : S) (after : Option (List ℕ))
+            → after_member rest ≡ after
+            → Ends 0 rest (and_then after λ rest. again rest next)
+        goes _ _ none _ = tt
+        goes rest next (some later) is =
+            ends-later 0 0 rest later (again later next) (after_member-took rest later is)
+              (ends later next)
+
+pub list-ends : (input : List ℕ) → Ends 0 input (list input)
+list-ends input = members-ends list_member list_member-ends input []
+
+pub dictionary-ends : (input : List ℕ) → Ends 0 input (dictionary input)
+dictionary-ends input = members-ends dictionary_member dictionary_member-ends input []

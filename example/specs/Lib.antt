@@ -1,0 +1,33 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Rattle.sfv.specs use Dictionary, lookup
+from Rattle.sfv.types use BareItem, ListEntry
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub from Rattle.sfv.specs use dictionary, parse
+
+abbrev pub is_urgency : ℤ → Bool
+is_urgency (pos n) = leb n 7
+is_urgency (negsuc _) = false
+
+abbrev pub IsUrgency : ℤ → Type 0
+IsUrgency value = is_urgency value ≡ true
+
+abbrev pub entry_urgency : Option ListEntry → ℤ
+entry_urgency (some (ListEntry.Item it)) = go it.bare_item
+  where
+    go : BareItem → ℤ
+    go (BareItem.Integer value) = cond (is_urgency value) value (pos 3)
+    go _ = pos 3
+entry_urgency _ = pos 3
+
+-- 117 is `u`.
+abbrev pub urgency : Option Dictionary → ℤ
+urgency none = pos 3
+urgency (some members) = entry_urgency (lookup [ 117 ] members)

@@ -1,0 +1,182 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The examples of RFC 9651 and some edge cases, computed with the definitions here. `refl` proves that both sides
+-- compute to the same.
+
+from Prim.Native.Char use code
+from Prim.Native.Nat use ℕ
+use Prim.Native.String as string
+from Prim.Native.String use String
+from Rattle.sfv.specs.Parsing use dictionary, item, list, parse
+from Rattle.sfv.specs.Serializing use dictionary_text, item_text, list_text
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+abbrev ascii : String → List ℕ
+ascii string.[] = []
+ascii (c string.∷ rest) = code c ∷ ascii rest
+
+abbrev plain : BareItem → Item
+plain value = record { bare_item = value; params = [] }
+
+abbrev int : ℕ → BareItem
+int n = BareItem.Integer (pos n)
+
+abbrev token : String → BareItem
+token text = BareItem.Token (ascii text)
+
+-- ---- Bare items: sections 3.3.1 to 3.3.8
+
+integer : parse item (ascii "42") ≡ some (plain (int 42))
+integer = refl
+
+zeros : (parse item (ascii "-0") ≡ some (plain (int 0))) × (parse item (ascii "  007 ") ≡ some (plain (int 7)))
+zeros = (refl, refl)
+
+-- 15 digits, and not 16
+longest_integer : parse item (ascii "-999999999999999") ≡ some (plain (BareItem.Integer (negsuc 999999999999998)))
+longest_integer = refl
+
+too_long : parse item (ascii "1000000000000000") ≡ none
+too_long = refl
+
+decimal : parse item (ascii "4.5") ≡ some (plain (BareItem.Decimal (record { thousandths = pos 4500 })))
+decimal = refl
+
+negative : parse item (ascii "-4.05") ≡ some (plain (BareItem.Decimal (record { thousandths = negsuc 4049 })))
+negative = refl
+
+-- 12 digits before the point, and 3 after it
+longest_decimal : parse item (ascii "123456789012.125")
+    ≡ some (plain (BareItem.Decimal (record { thousandths = pos 123456789012125 })))
+longest_decimal = refl
+
+no_decimals : (parse item (ascii "1234567890123.1") ≡ none) × (parse item (ascii "1.1234") ≡ none)
+    × (parse item (ascii "1.") ≡ none) × (parse item (ascii ".1") ≡ none) × (parse item (ascii "-") ≡ none)
+    × (parse item (ascii "1.2.3") ≡ none)
+no_decimals = (refl, refl, refl, refl, refl, refl)
+
+a_string : parse item (ascii "\"hello \\\"world\\\"\"") ≡ some (plain (BareItem.String (ascii "hello \"world\"")))
+a_string = refl
+
+no_strings : (parse item (ascii "\"open") ≡ none) × (parse item (ascii "\"\\n\"") ≡ none)
+    × (parse item [ 34, 9, 34 ] ≡ none) × (parse item [ 34, 200, 34 ] ≡ none) × (parse item (ascii "\"\\") ≡ none)
+no_strings = (refl, refl, refl, refl, refl)
+
+a_token : parse item (ascii "foo123/456") ≡ some (plain (token "foo123/456"))
+a_token = refl
+
+-- "pretend this is binary content.", with its padding, without it, and with a bit that is left over
+bytes : parse item (ascii ":cHJldGVuZCB0aGlzIGlzIGJpbmFyeSBjb250ZW50Lg==:")
+    ≡ some (plain (BareItem.ByteSequence (ascii "pretend this is binary content.")))
+bytes = refl
+
+short_bytes : (parse item (ascii ":aGVsbG8:") ≡ some (plain (BareItem.ByteSequence (ascii "hello"))))
+    × (parse item (ascii ":aGVsbG9=:") ≡ some (plain (BareItem.ByteSequence (ascii "hello"))))
+    × (parse item (ascii ":aA=:") ≡ some (plain (BareItem.ByteSequence (ascii "h"))))
+    × (parse item (ascii "::") ≡ some (plain (BareItem.ByteSequence [])))
+short_bytes = (refl, refl, refl, refl)
+
+no_bytes : (parse item (ascii ":aGVsbG8") ≡ none) × (parse item (ascii ":a:") ≡ none)
+    × (parse item (ascii ":=:") ≡ none) × (parse item (ascii ":aGVsbG8==:") ≡ none)
+    × (parse item (ascii ":aA==aA==:") ≡ none) × (parse item (ascii ":aG_s:") ≡ none)
+    × (parse item (ascii ":aGVs====:") ≡ none)
+no_bytes = (refl, refl, refl, refl, refl, refl, refl)
+
+boolean : (parse item (ascii "?1") ≡ some (plain (BareItem.Boolean true)))
+    × (parse item (ascii "?0") ≡ some (plain (BareItem.Boolean false))) × (parse item (ascii "?") ≡ none)
+    × (parse item (ascii "?2") ≡ none)
+boolean = (refl, refl, refl, refl)
+
+date : (parse item (ascii "@1659578233") ≡ some (plain (BareItem.Date (pos 1659578233))))
+    × (parse item (ascii "@1.5") ≡ none)
+date = (refl, refl)
+
+-- "This is intended for display to üsers."
+display : parse item (ascii "%\"This is intended for display to %c3%bcsers.\"")
+    ≡ some (plain (BareItem.DisplayString (ascii "This is intended for display to " ++ [ 195, 188 ] ++ ascii "sers.")))
+display = refl
+
+no_displays : (parse item (ascii "%\"%C3%BC\"") ≡ none) × (parse item (ascii "%\"%c3\"") ≡ none)
+    × (parse item (ascii "%\"%c\"") ≡ none) × (parse item (ascii "%\"open") ≡ none) × (parse item (ascii "%a") ≡ none)
+no_displays = (refl, refl, refl, refl, refl)
+
+no_items : (parse item [] ≡ none) × (parse item (ascii "1 2") ≡ none) × (parse item [ 9, 49 ] ≡ none)
+    × (parse item (ascii "(1)") ≡ none) × (parse item (ascii "1 ;a") ≡ none) × (parse item (ascii "!a") ≡ none)
+no_items = (refl, refl, refl, refl, refl, refl)
+
+-- ---- Lists and parameters: sections 3.1 and 3.1.2
+
+some_tokens : parse list (ascii "sugar, tea ,\trum")
+    ≡ some [ ListEntry.Item (plain (token "sugar")), ListEntry.Item (plain (token "tea")),
+      ListEntry.Item (plain (token "rum")) ]
+some_tokens = refl
+
+inner_lists : parse list (ascii "(\"foo\"; a=1;b=2 );lvl=5, ()")
+    ≡ some [
+      ListEntry.InnerList (record {
+        items = [ record {
+          bare_item = BareItem.String (ascii "foo"); params = [ (ascii "a", int 1), (ascii "b", int 2) ] } ];
+        params = [ (ascii "lvl", int 5) ]
+      }),
+      ListEntry.InnerList (record { items = []; params = [] })
+    ]
+inner_lists = refl
+
+nothing : (parse list [] ≡ some []) × (parse dictionary (ascii "  ") ≡ some [])
+nothing = (refl, refl)
+
+no_lists : (parse list (ascii "1,") ≡ none) × (parse list (ascii ",1") ≡ none) × (parse list (ascii "1 2") ≡ none)
+    × (parse list (ascii "1,,2") ≡ none) × (parse list (ascii "(1") ≡ none) × (parse list (ascii "(1,2)") ≡ none)
+    × (parse list (ascii "((1))") ≡ none) × (parse list (ascii "(1 ") ≡ none)
+    × (parse list [ 40, 49, 9, 50, 41 ] ≡ none)
+no_lists = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- The last value counts, at the place of the first.
+parameters : parse item (ascii "1;a=1;b;a=x")
+    ≡ some (record { bare_item = int 1; params = [ (ascii "a", token "x"), (ascii "b", BareItem.Boolean true) ] })
+parameters = refl
+
+-- ---- Dictionaries: section 3.2
+
+two_values : parse dictionary (ascii "a=?0, b, c; foo=bar, a=(1 2)")
+    ≡ some [
+      (ascii "a", ListEntry.InnerList (record { items = [ plain (int 1), plain (int 2) ]; params = [] })),
+      (ascii "b", ListEntry.Item (plain (BareItem.Boolean true))),
+      (ascii "c",
+        ListEntry.Item (record { bare_item = BareItem.Boolean true; params = [ (ascii "foo", token "bar") ] }))
+    ]
+two_values = refl
+
+no_dictionaries : (parse dictionary (ascii "A=1") ≡ none) × (parse dictionary (ascii "a=") ≡ none)
+    × (parse dictionary (ascii "a =1") ≡ none) × (parse dictionary (ascii "a,") ≡ none)
+no_dictionaries = (refl, refl, refl, refl)
+
+-- ---- Texts
+
+texts : (item_text (plain (BareItem.Decimal (record { thousandths = negsuc 1049 }))) ≡ some (ascii "-1.05"))
+    × (item_text (plain (BareItem.Decimal (record { thousandths = pos 5 }))) ≡ some (ascii "0.005"))
+    × (item_text (plain (BareItem.Decimal (record { thousandths = pos 0 }))) ≡ some (ascii "0.0"))
+    × (item_text (plain (BareItem.Decimal (record { thousandths = pos 1000000000000000 }))) ≡ none)
+    × (item_text (plain (int 1000000000000000)) ≡ none) × (item_text (plain (token "")) ≡ none)
+    × (item_text (plain (BareItem.DisplayString [ 37, 195, 188 ])) ≡ some (ascii "%\"%25%c3%bc\""))
+    × (item_text (plain (BareItem.String (ascii "a\\b"))) ≡ some (ascii "\"a\\\\b\""))
+    × (item_text (plain (BareItem.ByteSequence (ascii "hello"))) ≡ some (ascii ":aGVsbG8=:"))
+texts = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+list_example : list_text [
+      ListEntry.Item (plain (token "a")),
+      ListEntry.InnerList (record { items = [ plain (int 1), plain (int 2) ]; params = [ (ascii "x", int 3) ] })
+    ] ≡ some (ascii "a, (1 2);x=3")
+list_example = refl
+
+dictionary_example : dictionary_text [
+      (ascii "a", ListEntry.Item (plain (BareItem.Boolean false))),
+      (ascii "b", ListEntry.Item (record { bare_item = BareItem.Boolean true; params = [ (ascii "q", int 9) ] }))
+    ] ≡ some (ascii "a=?0, b;q=9")
+dictionary_example = refl

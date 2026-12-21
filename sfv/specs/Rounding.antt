@@ -1,0 +1,33 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- RFC 9651, section 4.1.5, step 2: "round it to three decimal places, rounding the final digit to the nearest value,
+-- or to the even value if it is equidistant".
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.sfv.specs.Common use magnitude
+from Rattle.sfv.types use Decimal-Type as Decimal
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌
+from native.Bool use ltb
+from std.Bool use cond
+from std.Option use Option, none, some
+
+-- `n / d` as a whole number
+abbrev pub nearest : (n d : ℕ) → ℕ
+nearest n d =
+    cond (ltb (2 * (n % d)) d) (n / d) (cond (ltb d (2 * (n % d))) (n / d + 1) (n / d + n / d % 2))
+
+-- The thousandths that `value / 10^places` is rounded to, if they have a text
+abbrev pub rounded : (value : ℤ) (places : ℕ) → Option ℤ
+rounded value places =
+    let thousandths = nearest (magnitude value * 1000) (10 ^ places) in
+      cond (ltb thousandths (10 ^ 15)) (some (signed value thousandths)) none
+  where
+    signed : (value : ℤ) → ℕ → ℤ
+    signed (pos _) n = pos n
+    signed (negsuc _) n = negsuc 0 *ℤ pos n
+
+-- For contracts
+abbrev pub thousandths_of : Option Decimal → Option ℤ
+thousandths_of none = none
+thousandths_of (some decimal) = some decimal.thousandths

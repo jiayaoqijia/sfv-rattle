@@ -1,0 +1,27 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- For contracts: a second map that says where each key of an ordered map is.
+
+from Prim.Native.Nat use suc, ℕ, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use text_cmp
+from Rattle.sfv.specs.Common use same_text
+from Rattle.std.specs.Collections.BTree use BTreeMap, entries, lookup
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The place of the key, if the places are counted from `start`
+abbrev pub place_from : {V : Type 0} → (start : ℕ) (key : List ℕ) → List (List ℕ × V) → Option ℕ
+place_from _ _ [] = none
+place_from start key ((other, _) ∷ rest) = cond (same_text other key) (some start) (place_from (suc start) key rest)
+
+abbrev pub IsIndex : {V : Type 0} → List (List ℕ × V) → BTreeMap (List ℕ) ℕ → Type 0
+IsIndex map places = (key : List ℕ) → lookup (text_cmp key) (entries places) ≡ place_from 0 key map
+
+-- As long as there are few entries, `places` may be anything.
+abbrev pub ArePlaces : {V : Type 0} → List (List ℕ × V) → BTreeMap (List ℕ) ℕ → Type 0
+ArePlaces map places = (length map ≤ 32) ⊎ IsIndex map places

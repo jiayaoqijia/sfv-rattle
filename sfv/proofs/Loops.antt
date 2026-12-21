@@ -1,0 +1,355 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One pass of each loop that parses parameters or members, and how much it takes.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.sfv.crate.proofs.Cuts use first-is, no_first, not-empty
+from Rattle.sfv.specs.Common use
+    Parsed, and_then, front, is_empty, put, starts, valued, without_first
+from Rattle.sfv.specs.Laws.Loops use
+    dictionary_from, dictionary_from-is, items_from, items_from-is, list_from, list_from-is,
+    parameters_from, parameters_from-is
+from Rattle.sfv.specs.Laws.Taking use
+    Took, after_member-took, dictionary_value-ends, ends-is, item-ends, item_or_inner_list-ends,
+    key-ends, parameter_value-ends, skip_sp-took, took-at-most, took-both, took-shorter
+from Rattle.sfv.specs.Parsing use
+    Dictionary, Parameters, after_member, dictionary_value, inner_list_end, item,
+    item_or_inner_list, key, parameter_value, skip_sp
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub no-start : (c : ℕ) (text : List ℕ) (d : ℕ)
+    → get_elem? text 0 ≡ some d
+    → ¬ (d ≡ c)
+    → starts (eqb c) text ≡ false
+no-start c text d at other =
+    ap (starts (eqb c)) (first-is text d at) ∙ let it : eqb c d ≡ false = grind only other in it
+
+pub nothing-starts : (is : ℕ → Bool) (text : List ℕ) → length text ≡ 0 → starts is text ≡ false
+nothing-starts is text none_are = ap (starts is) (no_first text none_are)
+
+-- ---- Parameters
+
+pub parameters-end : (input : List ℕ) (params : Parameters)
+    → starts (eqb 59) input ≡ false
+    → parameters_from input params ≡ some (params, input)
+parameters-end input params stops =
+    parameters_from-is input params
+    ∙ ap
+        (λ t.
+          cond t
+            (and_then (key (skip_sp (without_first input))) λ key.
+              and_then (parameter_value key.1)
+                λ value. parameters_from value.1 (put key.0 value.0 params))
+            (some (params, input)))
+        stops
+
+mod _ (rest next : List ℕ) (params : Parameters) (is : rest ≡ 59 ∷ next) where
+  parameters-on :
+      parameters_from rest params
+      ≡ and_then (key (skip_sp next)) λ key.
+        and_then (parameter_value key.1) λ value. parameters_from value.1 (put key.0 value.0 params)
+  parameters-on = ap (λ it. parameters_from it params) is ∙ parameters_from-is (59 ∷ next) params
+
+  after-key : Parsed (List ℕ) → Parsed Parameters
+  after-key step = and_then step λ key.
+      and_then (parameter_value key.1) λ value. parameters_from value.1 (put key.0 value.0 params)
+
+  pub parameters-no_key : key (skip_sp next) ≡ none → parameters_from rest params ≡ none
+  unfolding after-key
+  parameters-no_key fails = parameters-on ∙ ap after-key fails
+
+  mod _ (name after : List ℕ) (key-is : key (skip_sp next) ≡ some (name, after)) where
+    pub parameters-no_value : parameter_value after ≡ none → parameters_from rest params ≡ none
+    unfolding after-key
+    parameters-no_value fails =
+        parameters-on
+        ∙ ap after-key key-is
+        ∙ ap (λ it. and_then it λ value. parameters_from value.1 (put name value.0 params)) fails
+
+    mod _ (value : BareItem) (later : List ℕ)
+        (value-is : parameter_value after ≡ some (value, later)) where
+      pub parameters-more :
+          parameters_from rest params ≡ parameters_from later (put name value params)
+      unfolding after-key
+      parameters-more =
+          parameters-on
+          ∙ ap after-key key-is
+          ∙ ap (λ it. and_then it λ value. parameters_from value.1 (put name value.0 params))
+              value-is
+
+      pub parameters-less : length later < length rest
+      parameters-less =
+          let first =
+            ends-is 1 (skip_sp next) (key (skip_sp next)) name after (key-ends (skip_sp next))
+              key-is in
+          let second =
+            ends-is 0 after (parameter_value after) value later (parameter_value-ends after)
+              value-is in
+          let less : length later < length (skip_sp next) =
+            took-shorter (skip_sp next) later
+              (took-both 1 0 (skip_sp next) after later first second) in
+          omega only (less, took-at-most 0 next (skip_sp next) (skip_sp-took next), ap length is)
+
+-- ---- Inner Lists
+
+not-empty-before :
+    (rest : List ℕ) (d : ℕ) (after : List ℕ) → skip_sp rest ≡ d ∷ after → is_empty rest ≡ false
+not-empty-before [] _ _ is = absurd (cc only is)
+not-empty-before (_ ∷ _) _ _ _ = refl
+
+pub items-none :
+    (rest : List ℕ) (items : List Item) → skip_sp rest ≡ [] → items_from rest items ≡ none
+items-none rest items is =
+    items_from-is rest items
+    ∙ ap
+        (λ next. cond (is_empty rest) none (
+          cond (starts (eqb 41) next) (inner_list_end items (without_first next)) (
+            and_then (item next) λ it.
+              cond (starts (λ c. eqb c 32 || eqb c 41) it.1) (items_from it.1 (items ++ [ it.0 ]))
+                none)))
+        is
+    ∙ go (is_empty rest)
+  where
+    go : (test : Bool) → cond {A = Parsed InnerList} test none none ≡ none
+    go true = refl
+    go false = refl
+
+mod _ (rest : List ℕ) (items : List Item) (d : ℕ) (after : List ℕ)
+    (is : skip_sp rest ≡ d ∷ after) where
+  items-on :
+      items_from rest items
+      ≡ cond (eqb 41 d) (inner_list_end items after) (
+          and_then (item (d ∷ after)) λ it.
+            cond
+              (starts (λ c. eqb c 32 || eqb c 41) it.1)
+              (items_from it.1 (items ++ [ it.0 ]))
+              none)
+  items-on = items_from-is rest items ∙ λ j. cond (not-empty-before rest d after is j) none (
+      cond (starts (eqb 41) (is j)) (inner_list_end items (without_first (is j))) (
+        and_then (item (is j)) λ it.
+          cond (starts (λ c. eqb c 32 || eqb c 41) it.1) (items_from it.1 (items ++ [ it.0 ]))
+            none))
+
+  pub items-end : d ≡ 41 → items_from rest items ≡ inner_list_end items after
+  items-end at =
+      let test : eqb 41 d ≡ true = grind only at in
+      items-on
+      ∙ ap
+          (λ t. cond t (inner_list_end items after) (
+            and_then (item (d ∷ after)) λ it.
+              cond (starts (λ c. eqb c 32 || eqb c 41) it.1) (items_from it.1 (items ++ [ it.0 ]))
+                none))
+          test
+
+  items-next :
+      ¬ (d ≡ 41)
+      → items_from rest items
+        ≡ and_then (item (skip_sp rest)) λ it.
+          cond (starts (λ c. eqb c 32 || eqb c 41) it.1) (items_from it.1 (items ++ [ it.0 ])) none
+  items-next other =
+      let test : eqb 41 d ≡ false = grind only other in
+      items-on ∙ λ j. cond (test j) (inner_list_end items after) (
+        and_then (item (sym is j)) λ it.
+          cond (starts (λ c. eqb c 32 || eqb c 41) it.1) (items_from it.1 (items ++ [ it.0 ])) none)
+
+  pub items-no_item : ¬ (d ≡ 41) → item (skip_sp rest) ≡ none → items_from rest items ≡ none
+  items-no_item other fails =
+      items-next other
+      ∙ ap
+          (λ step. and_then step λ it.
+            cond (starts (λ c. eqb c 32 || eqb c 41) it.1) (items_from it.1 (items ++ [ it.0 ]))
+              none)
+          fails
+
+  mod _ (other : ¬ (d ≡ 41)) (value : Item) (later : List ℕ)
+      (item-is : item (skip_sp rest) ≡ some (value, later)) where
+    items-after :
+        items_from rest items
+        ≡ cond
+            (starts (λ c. eqb c 32 || eqb c 41) later)
+            (items_from later (items ++ [ value ]))
+            none
+    items-after =
+        items-next other
+        ∙ ap
+            (λ step. and_then step λ it.
+              cond (starts (λ c. eqb c 32 || eqb c 41) it.1) (items_from it.1 (items ++ [ it.0 ]))
+                none)
+            item-is
+
+    pub items-cut : length later ≡ 0 → items_from rest items ≡ none
+    items-cut none_are =
+        items-after
+        ∙ ap (λ t. cond t (items_from later (items ++ [ value ])) none)
+            (nothing-starts (λ c. eqb c 32 || eqb c 41) later none_are)
+
+    pub items-wrong : (c : ℕ)
+        → get_elem? later 0 ≡ some c
+        → ¬ (c ≡ 32)
+        → ¬ (c ≡ 41)
+        → items_from rest items ≡ none
+    items-wrong c at no_space no_end =
+        items-after
+        ∙ ap (λ t. cond t (items_from later (items ++ [ value ])) none)
+            (ap (starts λ c. eqb c 32 || eqb c 41) (first-is later c at)
+              ∙ let it : (eqb c 32 || eqb c 41) ≡ false = grind only (no_space, no_end) in it)
+
+    pub items-more : (c : ℕ)
+        → get_elem? later 0 ≡ some c
+        → (c ≡ 32) ⊎ (c ≡ 41)
+        → items_from rest items ≡ items_from later (items ++ [ value ])
+    items-more c at one =
+        items-after
+        ∙ ap (λ t. cond t (items_from later (items ++ [ value ])) none)
+            (ap (starts λ c. eqb c 32 || eqb c 41) (first-is later c at)
+              ∙ let it : (eqb c 32 || eqb c 41) ≡ true = grind only one in it)
+
+pub items-less : (rest : List ℕ) (value : Item) (later : List ℕ)
+    → item (skip_sp rest) ≡ some (value, later)
+    → length later < length rest
+items-less rest value later item-is =
+    omega only
+      (took-shorter (skip_sp rest) later (
+          ends-is 1 (skip_sp rest) (item (skip_sp rest)) value later (item-ends (skip_sp rest))
+            item-is),
+        took-at-most 0 rest (skip_sp rest) (skip_sp-took rest))
+
+-- ---- Lists
+
+pub list-end : (rest : List ℕ) (members : List ListEntry)
+    → length rest ≡ 0
+    → valued (list_from rest members) ≡ some members
+list-end rest members none_are =
+    ap (λ it. valued (list_from it members)) (no_first rest none_are)
+    ∙ ap valued (list_from-is [] members)
+
+mod _ (rest : List ℕ) (members : List ListEntry) (some_are : ¬ (length rest ≡ 0)) where
+  after-entry : Parsed ListEntry → Parsed (List ListEntry)
+  after-entry step =
+      and_then {A = List ListEntry × List ℕ} (and_then step λ it. some (members ++ [ it.0 ], it.1))
+        λ next. and_then (after_member next.1) λ rest. list_from rest next.0
+
+  list-on : list_from rest members ≡ after-entry (item_or_inner_list rest)
+  unfolding after-entry
+  list-on =
+      list_from-is rest members
+      ∙ ap
+          (λ t. cond t (some (members, [])) (
+            and_then {A = List ListEntry × List ℕ}
+              (and_then (item_or_inner_list rest) λ it. some (members ++ [ it.0 ], it.1))
+              λ next. and_then (after_member next.1) λ rest. list_from rest next.0))
+          (not-empty rest some_are)
+
+  pub list-no_entry : item_or_inner_list rest ≡ none → list_from rest members ≡ none
+  unfolding after-entry
+  list-no_entry fails = list-on ∙ ap after-entry fails
+
+  mod _ (value : ListEntry) (after : List ℕ)
+      (value-is : item_or_inner_list rest ≡ some (value, after)) where
+    pub list-no_comma : after_member after ≡ none → list_from rest members ≡ none
+    unfolding after-entry
+    list-no_comma fails =
+        list-on
+        ∙ ap after-entry value-is
+        ∙ ap (λ it. and_then it λ rest. list_from rest (members ++ [ value ])) fails
+
+    pub list-more : (later : List ℕ)
+        → after_member after ≡ some later
+        → list_from rest members ≡ list_from later (members ++ [ value ])
+    unfolding after-entry
+    list-more later is =
+        list-on
+        ∙ ap after-entry value-is
+        ∙ ap (λ it. and_then it λ rest. list_from rest (members ++ [ value ])) is
+
+    pub list-less : (later : List ℕ) → after_member after ≡ some later → length later < length rest
+    list-less later is = took-shorter rest later (
+        took-both 1 0 rest after later
+          (ends-is 1 rest (item_or_inner_list rest) value after (item_or_inner_list-ends rest)
+            value-is)
+          (after_member-took after later is))
+
+-- ---- Dictionaries
+
+pub dictionary-end : (rest : List ℕ) (members : Dictionary)
+    → length rest ≡ 0
+    → valued (dictionary_from rest members) ≡ some members
+dictionary-end rest members none_are =
+    ap (λ it. valued (dictionary_from it members)) (no_first rest none_are)
+    ∙ ap valued (dictionary_from-is [] members)
+
+mod _ (rest : List ℕ) (members : Dictionary) (some_are : ¬ (length rest ≡ 0)) where
+  after-name : Parsed (List ℕ) → Parsed Dictionary
+  after-name step =
+      and_then {A = Dictionary × List ℕ}
+        (and_then step λ key.
+          and_then (dictionary_value key.1) λ value. some (put key.0 value.0 members, value.1))
+        λ next. and_then (after_member next.1) λ rest. dictionary_from rest next.0
+
+  dictionary-on : dictionary_from rest members ≡ after-name (key rest)
+  unfolding after-name
+  dictionary-on =
+      dictionary_from-is rest members
+      ∙ ap
+          (λ t. cond t (some (members, [])) (
+            and_then {A = Dictionary × List ℕ}
+              (and_then (key rest) λ key.
+                and_then (dictionary_value key.1)
+                  λ value. some (put key.0 value.0 members, value.1))
+              λ next. and_then (after_member next.1) λ rest. dictionary_from rest next.0))
+          (not-empty rest some_are)
+
+  pub dictionary-no_key : key rest ≡ none → dictionary_from rest members ≡ none
+  unfolding after-name
+  dictionary-no_key fails = dictionary-on ∙ ap after-name fails
+
+  mod _ (name between : List ℕ) (name-is : key rest ≡ some (name, between)) where
+    after-value : Parsed ListEntry → Parsed Dictionary
+    after-value step =
+        and_then {A = Dictionary × List ℕ}
+          (and_then step λ value. some (put name value.0 members, value.1))
+          λ next. and_then (after_member next.1) λ rest. dictionary_from rest next.0
+
+    with-name : dictionary_from rest members ≡ after-value (dictionary_value between)
+    unfolding after-name after-value
+    with-name = dictionary-on ∙ ap after-name name-is
+
+    pub dictionary-no_value : dictionary_value between ≡ none → dictionary_from rest members ≡ none
+    unfolding after-value
+    dictionary-no_value fails = with-name ∙ ap after-value fails
+
+    mod _ (value : ListEntry) (after : List ℕ)
+        (value-is : dictionary_value between ≡ some (value, after)) where
+      pub dictionary-no_comma : after_member after ≡ none → dictionary_from rest members ≡ none
+      unfolding after-value
+      dictionary-no_comma fails =
+          with-name
+          ∙ ap after-value value-is
+          ∙ ap (λ it. and_then it λ rest. dictionary_from rest (put name value members)) fails
+
+      pub dictionary-more : (later : List ℕ)
+          → after_member after ≡ some later
+          → dictionary_from rest members ≡ dictionary_from later (put name value members)
+      unfolding after-value
+      dictionary-more later is =
+          with-name
+          ∙ ap after-value value-is
+          ∙ ap (λ it. and_then it λ rest. dictionary_from rest (put name value members)) is
+
+      pub dictionary-less :
+          (later : List ℕ) → after_member after ≡ some later → length later < length rest
+      dictionary-less later is = took-shorter rest later (
+          took-both 1 0 rest after later
+            (took-both 1 0 rest between after
+              (ends-is 1 rest (key rest) name between (key-ends rest) name-is)
+              (ends-is 0 between (dictionary_value between) value after
+                (dictionary_value-ends between) value-is))
+            (after_member-took after later is))

@@ -1,0 +1,76 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Base64 as RFC 4648 defines it, and as RFC 9651 reads it.
+--
+-- `symbol` and `encode` are from base64-rattle, by the same authors, for the standard alphabet with padding.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.sfv.specs.Common use and_then
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Section 4, table 1: A to Z, a to z, 0 to 9, + and /
+abbrev pub symbol : ℕ → ℕ
+symbol v =
+    cond (ltb v 26) (65 + v)
+      (cond (ltb v 52) (97 + (v - 26)) (cond (ltb v 62) (48 + (v - 52)) (cond (eqb v 62) 43 47)))
+
+-- Section 4: 24 bits at a time, as four symbols of 6 bits. At the end, zero bits are added on the
+-- right to make whole symbols, and then `=` fills up the group.
+abbrev pub encode : List ℕ → List ℕ
+encode [] = []
+encode (x ∷ []) = [ symbol (x / 4), symbol (x % 4 * 16), 61, 61 ]
+encode (x ∷ y ∷ []) = [ symbol (x / 4), symbol (x % 4 * 16 + y / 16), symbol (y % 16 * 4), 61 ]
+encode (x ∷ y ∷ z ∷ rest) =
+    symbol (x / 4) ∷ symbol (x % 4 * 16 + y / 16) ∷ symbol (y % 16 * 4 + z / 64) ∷ symbol (z % 64) ∷ encode rest
+
+-- ---- Reading
+
+-- The number that a symbol stands for, by the same table
+abbrev pub value : ℕ → Option ℕ
+value c =
+    cond (leb 65 c && leb c 90) (some (c - 65))
+      (cond (leb 97 c && leb c 122) (some (c - 97 + 26))
+        (cond (leb 48 c && leb c 57) (some (c - 48 + 52)) (cond (eqb c 43) (some 62) (cond (eqb c 47) (some 63) none))))
+
+abbrev pub three_bytes : (a b c d : ℕ) → Option (List ℕ)
+three_bytes a b c d =
+    and_then (value a) λ a. and_then (value b) λ b. and_then (value c) λ c. and_then (value d) λ d.
+      some [ a * 4 + b / 16, b % 16 * 16 + c / 4, c % 4 * 64 + d ]
+
+abbrev pub two_bytes : (a b c : ℕ) → Option (List ℕ)
+two_bytes a b c =
+    and_then (value a) λ a. and_then (value b) λ b. and_then (value c) λ c. some [ a * 4 + b / 16, b % 16 * 16 + c / 4 ]
+
+abbrev pub one_byte : (a b : ℕ) → Option (List ℕ)
+one_byte a b = and_then (value a) λ a. and_then (value b) λ b. some [ a * 4 + b / 16 ]
+
+-- The last group may end in one or two `=`. The bits that are left over may be anything.
+abbrev pub last_group : (a b c d : ℕ) → Option (List ℕ)
+last_group a b c d = cond (eqb d 61) (cond (eqb c 61) (one_byte a b) (two_bytes a b c)) (three_bytes a b c d)
+
+abbrev pub decode_groups : List ℕ → Option (List ℕ)
+decode_groups [] = some []
+decode_groups [ a, b, c, d ] = last_group a b c d
+decode_groups (a ∷ b ∷ c ∷ d ∷ rest) =
+    and_then (three_bytes a b c d) λ bytes. and_then (decode_groups rest) λ more. some (bytes ++ more)
+decode_groups _ = none
+
+-- "synthesizing padding if necessary": as many `=` as make whole groups of four
+abbrev pub padding : (length : ℕ) → List ℕ
+padding length =
+    cond (eqb (length % 4) 1) [ 61, 61, 61 ]
+      (cond (eqb (length % 4) 2) [ 61, 61 ] (cond (eqb (length % 4) 3) [ 61 ] []))
+
+abbrev pub decode : List ℕ → Option (List ℕ)
+decode content = decode_groups (content ++ padding (length content))
+
+-- For contracts: 255 stands for no value.
+abbrev pub value_or_255 : Option ℕ → ℕ → Type 0
+value_or_255 (some v) result = (result ≡ v) × (v < 64)
+value_or_255 none result = result ≡ 255

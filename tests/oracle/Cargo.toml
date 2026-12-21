@@ -1,0 +1,11 @@
+# Writes the cases of tests/vector_test.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+sfv = "=0.17.0"
+serde_json = { version = "1", features = ["arbitrary_precision"] }

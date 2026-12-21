@@ -1,0 +1,80 @@
+// Copyright 2026 The sfv-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Ordered maps, as lists of keys and values.
+//!
+//! `insert` compares the new key with each other one. For a map of many keys, `add` keeps a second map that says where
+//! each key is, so that a long header can't make a parser slow.
+
+use std::collections::BTreeMap;
+
+/// The value of the key, such as a parameter of an item.
+pub fn get<'a, V>(entries: &'a [(String, V)], key: &str) -> Option<&'a V>
+    ensures { specs.referent result ≡ specs.lookup key.now entries.now }
+{
+    let mut i = 0;
+    while i < entries.len() {
+        if entries[i].0.as_str() == key {
+            return Some(&entries[i].1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Gives the key this value. A key that is there keeps its place, and a new one comes last.
+pub fn insert<V: Drop>(entries: &mut Vec<(String, V)>, key: String, value: V)
+    ensures { entries.new ≡ specs.put key value entries.old }
+{
+    let mut i = 0;
+    while i < entries.len() {
+        if entries[i].0.as_str() == key.as_str() {
+            entries[i].1 = value;
+            return;
+        }
+        i += 1;
+    }
+    entries.push((key, value));
+}
+
+/// From this many entries on, `add` keeps the places of the keys.
+const FEW: usize = 32;
+
+/// As `insert`, for a parser. `places` starts empty, and is only for this function.
+pub(crate) fn add<V: Drop>(
+    entries: &mut Vec<(String, V)>,
+    places: &mut BTreeMap<String, usize>,
+    key: String,
+    value: V,
+)
+    requires { specs.ArePlaces entries.old places.old }
+    ensures puts { entries.new ≡ specs.put key value entries.old }
+    ensures places { specs.ArePlaces entries.new places.new }
+{
+    if entries.len() < FEW {
+        insert(entries, key, value);
+        return;
+    }
+    if entries.len() == FEW {
+        *places = find_places(entries.as_slice());
+    }
+    match places.get(key.as_str()) {
+        Some(&place) => entries[place].1 = value,
+        None => {
+            places.insert(key.clone(), entries.len());
+            entries.push((key, value));
+        }
+    }
+}
+
+fn find_places<V>(entries: &[(String, V)]) -> BTreeMap<String, usize>
+    ensures { specs.IsIndex entries.now result }
+{
+    let mut places = BTreeMap::new();
+    let mut i = entries.len();
+    while i > 0 {
+        i -= 1;
+        places.insert(entries[i].0.clone(), i);
+    }
+    places
+}

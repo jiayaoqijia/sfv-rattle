@@ -1,0 +1,83 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The two tables have the right entries: the proof checker compares each one with RFC 4648's table.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Tables {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.sfv.crate.contracts {𝓁} use base64-SYMBOLS-value, base64-VALUES-value
+from Rattle.sfv.specs.Base64 use symbol, value, value_or_255
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+are-symbols : ℕ → List ℕ → Bool
+are-symbols _ [] = true
+are-symbols v (c ∷ rest) = eqb c (symbol v) && are-symbols (suc v) rest
+
+symbol-at : (from i c : ℕ) (table : List ℕ)
+    → are-symbols from table ≡ true
+    → get_elem? table i ≡ some c
+    → c ≡ symbol (from + i)
+unfolding are-symbols
+symbol-at _ _ _ [] _ at = absurd (cc only at)
+symbol-at from zero c (d ∷ table) right at =
+    let same : d ≡ c = cc only at in
+    let is : d ≡ symbol from = grind_qf only right in
+    sym same ∙ is ∙ ap symbol let it : from ≡ from + 0 = omega in it
+symbol-at from (suc i) c (d ∷ table) right at =
+    symbol-at (suc from) i c table (grind_qf only right) at
+    ∙ ap symbol let it : suc from + i ≡ from + suc i = omega in it
+
+pub symbol-is : (v c : ℕ) → get_elem? base64-SYMBOLS-value.now v ≡ some c → c ≡ symbol v
+unfolding are-symbols
+symbol-is v c at =
+    symbol-at 0 v c base64-SYMBOLS-value.now refl at ∙ ap symbol let it : 0 + v ≡ v = omega in it
+
+fits : Option ℕ → ℕ → Bool
+fits none x = eqb x 255
+fits (some v) x = eqb x v && ltb v 64
+
+fits-is : (step : Option ℕ) (x : ℕ) → fits step x ≡ true → value_or_255 step x
+unfolding fits
+fits-is none x right = grind only right
+fits-is (some v) x right = (grind only right, grind only right)
+
+are-values : ℕ → List ℕ → Bool
+are-values _ [] = true
+are-values c (x ∷ rest) = fits (value c) x && are-values (suc c) rest
+
+value-at : (from i x : ℕ) (table : List ℕ)
+    → are-values from table ≡ true
+    → get_elem? table i ≡ some x
+    → value_or_255 (value (from + i)) x
+unfolding are-values
+value-at _ _ _ [] _ at = absurd (cc only at)
+value-at from zero x (y ∷ table) right at =
+    let same : y ≡ x = cc only at in
+    let here : fits (value from) y ≡ true =
+      first (fits (value from) y) (are-values (suc from) table) right in
+    subst (λ c. value_or_255 (value c) x) (let it : from ≡ from + 0 = omega in it)
+      (subst (value_or_255 (value from)) same (fits-is (value from) y here))
+  where
+    first : (a b : Bool) → (a && b) ≡ true → a ≡ true
+    first true _ _ = refl
+    first false _ is = is
+value-at from (suc i) x (y ∷ table) right at =
+    subst (λ c. value_or_255 (value c) x) (let it : suc from + i ≡ from + suc i = omega in it)
+      (value-at (suc from) i x table
+        (second (fits (value from) y) (are-values (suc from) table) right) at)
+  where
+    second : (a b : Bool) → (a && b) ≡ true → b ≡ true
+    second true _ is = is
+    second false _ is = absurd (cc only is)
+
+pub value-is : (c x : ℕ) → get_elem? base64-VALUES-value.now c ≡ some x → value_or_255 (value c) x
+unfolding are-values fits
+value-is c x at =
+    subst (λ c. value_or_255 (value c) x) (let it : 0 + c ≡ c = omega in it)
+      (value-at 0 c x base64-VALUES-value.now refl at)

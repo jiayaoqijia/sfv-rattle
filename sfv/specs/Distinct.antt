@@ -1,0 +1,38 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Values in which no two parameters and no two members of a Dictionary have the same key. The types of the crate also
+-- allow others, since a map is a list of pairs there. `insert` never makes one.
+
+from Prim.Native.Nat use ℕ
+from Rattle.sfv.specs.Common use lookup
+from Rattle.sfv.types use InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use ◌≡◌
+
+abbrev pub Distinct : {V : Type 0} → List (List ℕ × V) → Type 0
+Distinct [] = Unit {0}
+Distinct ((key, _) ∷ rest) = (lookup key rest ≡ none) × Distinct rest
+
+abbrev pub DistinctItem : Item → Type 0
+DistinctItem it = Distinct it.params
+
+abbrev pub DistinctItems : List Item → Type 0
+DistinctItems [] = Unit {0}
+DistinctItems (it ∷ rest) = DistinctItem it × DistinctItems rest
+
+abbrev pub DistinctEntry : ListEntry → Type 0
+DistinctEntry (ListEntry.Item it) = DistinctItem it
+DistinctEntry (ListEntry.InnerList it) = DistinctItems it.items × Distinct it.params
+
+abbrev pub DistinctList : List ListEntry → Type 0
+DistinctList [] = Unit {0}
+DistinctList (entry ∷ rest) = DistinctEntry entry × DistinctList rest
+
+abbrev pub DistinctValues : List (List ℕ × ListEntry) → Type 0
+DistinctValues [] = Unit {0}
+DistinctValues ((_, entry) ∷ rest) = DistinctEntry entry × DistinctValues rest
+
+abbrev pub DistinctDictionary : List (List ℕ × ListEntry) → Type 0
+DistinctDictionary members = Distinct members × DistinctValues members

@@ -1,0 +1,65 @@
+// Copyright 2026 The sfv-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! How a server reads the header field `Priority` (RFC 9218), and a proof that it reads what a client wrote.
+
+#![targets("x86_64-linux")]
+
+use sfv::{
+    BareItem, Dictionary, Item, ListEntry, get, insert, parse_dictionary, parse_item, serialize_dictionary,
+    serialize_item, serialize_list,
+};
+
+/// The urgency that the field asks for, from 0 for the most urgent to 7. It is 3 if the field isn't valid, has no `u`,
+/// or has another value there (RFC 9218, section 4).
+#[total]
+fn urgency(field: &[u8]) -> i64
+    ensures { result ≡ specs.urgency (specs.parse specs.dictionary field.now) }
+{
+    let Ok(members) = parse_dictionary(field) else { return 3 };
+    let Some(ListEntry::Item(item)) = get(members.as_slice(), "u") else { return 3 };
+    let BareItem::Integer(value) = item.bare_item else { return 3 };
+    if value >= 0 && value <= 7 { value } else { 3 }
+}
+
+/// Writes a field with this urgency and reads it again. The proof is that this gives the same urgency.
+#[total]
+fn after_a_trip(value: i64) -> i64
+    requires { specs.IsUrgency value }
+    ensures { result ≡ value }
+{
+    let mut members: Dictionary = Vec::new();
+    let item = Item { bare_item: BareItem::Integer(value), params: Vec::new() };
+    insert(&mut members, String::from("u"), ListEntry::Item(item));
+    match serialize_dictionary(members.as_slice()) {
+        Ok(field) => urgency(field.as_bytes()),
+        Err(_) => unreachable!(),
+    }
+}
+
+#[unconfined]
+fn main() {
+    // A client asks for a style sheet that it can't use in parts, and then for a picture that it can.
+    assert!(urgency(b"u=1") == 1);
+    assert!(urgency(b"u=5, i") == 5);
+
+    // The last value counts. A value that isn't an urgency does not, and neither does a field with a mistake.
+    assert!(urgency(b"u=5, i, u=2") == 2);
+    assert!(urgency(b"u=9") == 3);
+    assert!(urgency(b"u=1,") == 3);
+    assert!(after_a_trip(6) == 6);
+
+    // Read an Item with a parameter, change it, and write it.
+    let Ok(mut item) = parse_item(b"\"abc\"; size=1024;weak") else { panic!("not an Item") };
+    match get(item.params.as_slice(), "size") {
+        Some(BareItem::Integer(size)) => println!("{} bytes", size),
+        _ => panic!("no size"),
+    }
+    insert(&mut item.params, String::from("size"), BareItem::Integer(2048));
+    println!("{}", serialize_item(&item).unwrap());
+
+    // A List of two members
+    let hello = Item { bare_item: BareItem::ByteSequence(Vec::from(b"hello")), params: Vec::new() };
+    let name = Item { bare_item: BareItem::DisplayString(String::from("Zoë")), params: Vec::new() };
+    println!("{}", serialize_list(&[ListEntry::Item(hello), ListEntry::Item(name)]).unwrap());
+}

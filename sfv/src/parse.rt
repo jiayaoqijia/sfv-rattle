@@ -1,0 +1,192 @@
+// Copyright 2026 The sfv-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! RFC 9651, section 4.2: Parsing Structured Fields. Each function gives a value and what is left of the text.
+
+use crate::characters::{is_digit, ows_len, sp_len, starts_token};
+use crate::map::add;
+use crate::{BareItem, Dictionary, InnerList, Item, List, ListEntry, Parameters, numbers, texts};
+use std::collections::BTreeMap;
+
+#[inline]
+pub(crate) fn skip_sp(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.skip_sp text.now }
+{
+    text.split_at(sp_len(text)).1
+}
+
+#[inline]
+fn skip_ows(text: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.skip_ows text.now }
+{
+    text.split_at(ows_len(text)).1
+}
+
+/// Section 4.2.3.1: Parsing a Bare Item.
+fn bare_item(text: &[u8]) -> Option<(BareItem, &[u8])>
+    ensures { specs.seen result ≡ specs.bare_item text.now }
+{
+    if text.len() == 0 {
+        return None;
+    }
+    let first = text[0];
+    if first == b'-' || is_digit(first) {
+        return numbers::number(text);
+    }
+    if starts_token(first) {
+        let (value, rest) = texts::token(text)?;
+        return Some((BareItem::Token(value), rest));
+    }
+    let after = text.split_at(1).1;
+    if first == b'"' {
+        let (value, rest) = texts::string(after)?;
+        return Some((BareItem::String(value), rest));
+    }
+    if first == b'?' {
+        let (value, rest) = texts::boolean(after)?;
+        return Some((BareItem::Boolean(value), rest));
+    }
+    if first == b':' {
+        let (value, rest) = texts::byte_sequence(after)?;
+        return Some((BareItem::ByteSequence(value), rest));
+    }
+    if first == b'@' {
+        return numbers::date(after);
+    }
+    if first == b'%' {
+        let (value, rest) = texts::display_string(after)?;
+        return Some((BareItem::DisplayString(value), rest));
+    }
+    None
+}
+
+/// The value after a parameter's key.
+#[inline]
+fn parameter_value(text: &[u8]) -> Option<(BareItem, &[u8])>
+    ensures { specs.seen result ≡ specs.parameter_value text.now }
+{
+    if text.len() > 0 && text[0] == b'=' {
+        bare_item(text.split_at(1).1)
+    } else {
+        Some((BareItem::Boolean(true), text))
+    }
+}
+
+/// Section 4.2.3.2: Parsing Parameters.
+fn parameters(text: &[u8]) -> Option<(Parameters, &[u8])>
+    ensures { specs.seen result ≡ specs.parameters text.now }
+{
+    let mut params = Vec::new();
+    let mut places = BTreeMap::new();
+    let mut rest = text;
+    'params: while rest.len() > 0 && rest[0] == b';' {
+        let (key, after) = texts::key(skip_sp(rest.split_at(1).1))?;
+        let (value, after) = parameter_value(after)?;
+        add(&mut params, &mut places, key, value);
+        rest = after;
+    }
+    Some((params, rest))
+}
+
+/// Section 4.2.3: Parsing an Item.
+pub(crate) fn item(text: &[u8]) -> Option<(Item, &[u8])>
+    ensures { specs.seen result ≡ specs.item text.now }
+{
+    let (bare_item, rest) = bare_item(text)?;
+    let (params, rest) = parameters(rest)?;
+    Some((Item { bare_item, params }, rest))
+}
+
+/// Section 4.2.1.2: Parsing an Inner List. It begins after the `(`.
+fn inner_list(text: &[u8]) -> Option<(InnerList, &[u8])>
+    ensures { specs.seen result ≡ specs.inner_list (40 ∷ text.now) }
+{
+    let mut items = Vec::new();
+    let mut rest = text;
+    'items: loop {
+        let next = skip_sp(rest);
+        if next.len() == 0 {
+            return None;
+        }
+        if next[0] == b')' {
+            let (params, rest) = parameters(next.split_at(1).1)?;
+            return Some((InnerList { items, params }, rest));
+        }
+        let (value, after) = item(next)?;
+        if after.len() == 0 || (after[0] != b' ' && after[0] != b')') {
+            return None;
+        }
+        items.push(value);
+        rest = after;
+    }
+}
+
+/// Section 4.2.1.1: Parsing an Item or Inner List.
+fn item_or_inner_list(text: &[u8]) -> Option<(ListEntry, &[u8])>
+    ensures { specs.seen result ≡ specs.item_or_inner_list text.now }
+{
+    if text.len() > 0 && text[0] == b'(' {
+        let (value, rest) = inner_list(text.split_at(1).1)?;
+        return Some((ListEntry::InnerList(value), rest));
+    }
+    let (value, rest) = item(text)?;
+    Some((ListEntry::Item(value), rest))
+}
+
+/// What comes after a member: `Some` of an empty text at the end, and else of the next member.
+#[inline]
+fn after_member(text: &[u8]) -> Option<&[u8]>
+    ensures { specs.referent result ≡ specs.after_member text.now }
+{
+    let rest = skip_ows(text);
+    if rest.len() == 0 {
+        return Some(rest);
+    }
+    if rest[0] != b',' {
+        return None;
+    }
+    let next = skip_ows(rest.split_at(1).1);
+    if next.len() == 0 { None } else { Some(next) }
+}
+
+/// Section 4.2.1: Parsing a List. It takes the whole text.
+pub(crate) fn list(text: &[u8]) -> Option<List>
+    ensures { result ≡ specs.valued (specs.list text.now) }
+{
+    let mut members = Vec::new();
+    let mut rest = text;
+    'members: while rest.len() > 0 {
+        let (value, after) = item_or_inner_list(rest)?;
+        members.push(value);
+        rest = after_member(after)?;
+    }
+    Some(members)
+}
+
+/// Steps 2.2 and 2.3 of section 4.2.2: the value after a member's key.
+#[inline]
+fn dictionary_value(text: &[u8]) -> Option<(ListEntry, &[u8])>
+    ensures { specs.seen result ≡ specs.dictionary_value text.now }
+{
+    if text.len() > 0 && text[0] == b'=' {
+        return item_or_inner_list(text.split_at(1).1);
+    }
+    let (params, rest) = parameters(text)?;
+    Some((ListEntry::Item(Item { bare_item: BareItem::Boolean(true), params }), rest))
+}
+
+/// Section 4.2.2: Parsing a Dictionary. It takes the whole text.
+pub(crate) fn dictionary(text: &[u8]) -> Option<Dictionary>
+    ensures { result ≡ specs.valued (specs.dictionary text.now) }
+{
+    let mut members = Vec::new();
+    let mut places = BTreeMap::new();
+    let mut rest = text;
+    'members: while rest.len() > 0 {
+        let (key, after) = texts::key(rest)?;
+        let (value, after) = dictionary_value(after)?;
+        add(&mut members, &mut places, key, value);
+        rest = after_member(after)?;
+    }
+    Some(members)
+}

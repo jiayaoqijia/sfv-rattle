@@ -1,0 +1,147 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `parse` tests first that all characters are ASCII. The code doesn't, since no algorithm takes another character.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.sfv.crate.proofs.Cuts use no_first, not-empty
+from Rattle.sfv.specs.Characters use is_ascii
+from Rattle.sfv.specs.Common use
+    Adds, Loop, Parsed, all, and_then, is_empty, ok, passes, valued, while
+from Rattle.sfv.specs.Laws.Ascii use IsAscii
+from Rattle.sfv.specs.Laws.Taking use Ends, Took, ends-is, skip_sp-took, took-all, took-less
+from Rattle.sfv.specs.Parsing use after_member, members_body, parse, skip_sp
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} (algorithm : List ℕ → Parsed A) (input : List ℕ) where
+  tested : Bool → Parsed A → Option A
+  tested ascii step =
+      cond ascii (and_then step λ output. cond (is_empty (skip_sp output.1)) (some output.0) none)
+        none
+
+  either-none : (ascii : Bool) → tested ascii none ≡ none
+  unfolding tested
+  either-none true = refl
+  either-none false = refl
+
+  pub parse-fails : algorithm (skip_sp input) ≡ none → parse algorithm input ≡ none
+  unfolding tested
+  parse-fails fails = ap (tested (all is_ascii input)) fails ∙ either-none (all is_ascii input)
+
+  mod _ (value : A) (rest : List ℕ) (is : algorithm (skip_sp input) ≡ some (value, rest)) where
+    pub parse-more : ¬ (length (skip_sp rest) ≡ 0) → parse algorithm input ≡ none
+    unfolding tested
+    parse-more some_are =
+        ap (tested (all is_ascii input)) is
+        ∙ ap (λ t. cond (all is_ascii input) (cond t (some value) none) none)
+            (not-empty (skip_sp rest) some_are)
+        ∙ either-none (all is_ascii input)
+
+    pub parse-gives :
+        length (skip_sp rest) ≡ 0
+        → Ends 0 (skip_sp input) (algorithm (skip_sp input))
+        → parse algorithm input ≡ some value
+    unfolding tested
+    parse-gives none_are ends =
+        let empty = no_first (skip_sp rest) none_are in
+        let ascii-rest : all is_ascii rest ≡ true =
+          took-all 0 rest (skip_sp rest) (skip_sp-took rest) (ap (all is_ascii) empty) in
+        let ascii-text : all is_ascii (skip_sp input) ≡ true =
+          took-all 0 (skip_sp input) rest
+            (ends-is 0 (skip_sp input) (algorithm (skip_sp input)) value rest ends is) ascii-rest in
+        let ascii : all is_ascii input ≡ true =
+          took-all 0 input (skip_sp input) (skip_sp-took input) ascii-text in
+        ap (tested (all is_ascii input)) is ∙ λ j.
+        cond (ascii j) (cond (is_empty (empty j)) (some value) none) none
+
+  -- For the algorithms that go on to the end
+  pub parse-valued :
+      ((value : A) (rest : List ℕ) → algorithm (skip_sp input) ≡ some (value, rest) → rest ≡ [])
+      → Ends 0 (skip_sp input) (algorithm (skip_sp input))
+      → valued (algorithm (skip_sp input)) ≡ parse algorithm input
+  parse-valued at_end ends = go (algorithm (skip_sp input)) refl
+    where
+      go : (step : Parsed A)
+          → algorithm (skip_sp input) ≡ step
+          → valued (algorithm (skip_sp input)) ≡ parse algorithm input
+      go none is = ap valued is ∙ sym (parse-fails is)
+      go (some (value, rest)) is =
+          ap valued is
+          ∙ sym (
+              parse-gives value rest is (ap (λ it. length (skip_sp it)) (at_end value rest is))
+                ends)
+
+-- The loop over members ends only at the end.
+mod _ {S : Type 0} (member : List ℕ → S → Parsed S) where
+  AtEnd : Parsed S → Type 0
+  AtEnd none = Unit {0}
+  AtEnd (some (_, rest)) = rest ≡ []
+
+  counted : (count : ℕ) (input : List ℕ) (members : S)
+      → AtEnd (passes (members_body member) count input members)
+  unfolding AtEnd
+  counted zero _ _ = tt
+  counted (suc count) [] members = refl
+  counted (suc count) (c ∷ input) members = first (counted count) (member (c ∷ input) members)
+    where
+      then : (after : Option (List ℕ)) (next : S)
+          → ((rest : List ℕ) → AtEnd (passes (members_body member) count rest next))
+          → AtEnd (and_then after λ rest. passes (members_body member) count rest next)
+      then none _ _ = tt
+      then (some rest) _ later = later rest
+
+      first :
+          ((rest : List ℕ) (next : S) → AtEnd (passes (members_body member) count rest next))
+          → (step : Parsed S)
+          → AtEnd (
+              and_then step λ next.
+                and_then
+                  (after_member next.1)
+                  λ rest. passes (members_body member) count rest next.0)
+      first _ none = tt
+      first later (some (next, rest)) = then (after_member rest) next λ rest. later rest next
+
+  pub members-end : (input : List ℕ) (members value : S) (rest : List ℕ)
+      → while (members_body member) input members ≡ some (value, rest)
+      → rest ≡ []
+  unfolding AtEnd
+  members-end input members value rest is =
+      subst AtEnd is (counted (suc (length input)) input members)
+
+-- Whether a value has a text
+pub ascii-added : (step : Option (List ℕ)) (old new : List ℕ)
+    → old ≡ []
+    → Adds step old new true
+    → IsAscii step
+    → all is_ascii new ≡ true
+ascii-added none _ _ _ failed _ = absurd (cc only failed)
+ascii-added (some text) old new empty (_, is) ascii =
+    ap (all is_ascii) (is ∙ ap (λ it. it ++ text) empty) ∙ ascii
+
+-- ---- `ok_or`
+
+-- What the library says of `ok_or`
+abbrev pub OkOr : {A E : Type 0} → Option A → E → Result A E → Type 0
+OkOr self error result = result ≡ elim self [ some value ↦ Ok value | none ↦ Err error ]
+
+pub ok-from : {A E : Type 0} {error : E} (self : Option A) (result : Result A E) (value : A)
+    → OkOr self error result
+    → result ≡ Ok value
+    → self ≡ some value
+ok-from none _ _ is is' = absurd (cc only (is, is'))
+ok-from (some _) _ _ is is' = cc only (is, is')
+
+pub ok-or : {A E : Type 0} {error : E} (self : Option A) (result : Result A E)
+    → OkOr self error result
+    → ok result ≡ self
+ok-or none _ is = ap ok is
+ok-or (some _) _ is = ap ok is
+
+pub less : {A : Type 0} {input : List ℕ} {step : Parsed A} → Ends 1 input step → Ends 0 input step
+less {step = none} _ = tt
+less {input} {step = some (_, rest)} took = took-less 1 0 input rest omega took

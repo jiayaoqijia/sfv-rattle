@@ -1,0 +1,542 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each step of a serializer adds.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.sfv.crate.proofs.Cuts use first-is, no_first
+from Rattle.sfv.specs.Characters use is_plain, is_printable, is_unescaped
+from Rattle.sfv.specs.Common use Adds, all, and_then, behind, front, magnitude, starts
+from Rattle.sfv.specs.Laws.Adding use
+    adds-is, adds-none, after, after-done, after-failed, after-nothing, after-text, members,
+    members-first, members-next, members-none, other-text, true-text
+from Rattle.sfv.specs.Laws.Runs use all-both, all-implies, behind-starts, front-all, front-behind
+from Rattle.sfv.specs.Serializing use
+    bare_item_text, date_text, escaped, fraction_text, hex_digit, integer_text, is_byte, is_true,
+    item_text, joined, key_text, member_text, member_value_text, parameter_value_text,
+    parameters_text, percent_encoded, sign_text
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+use RattleIntegers.Integer as integer
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use eqb, ltb
+from native.List use drop, drop_of_length-le, get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub adds-if : (test : Bool) (text old new : List ℕ)
+    → test ≡ true
+    → new ≡ old ++ text
+    → Adds (cond test (some text) none) old new true
+adds-if true _ _ _ _ is = (refl, is)
+adds-if false _ _ _ wrong _ = absurd (cc only wrong)
+
+pub adds-not : (test : Bool) (text old new : List ℕ)
+    → test ≡ false
+    → Adds (cond test (some text) none) old new false
+adds-not false _ _ _ _ = refl
+adds-not true _ _ _ wrong = absurd (cc only wrong)
+
+-- ---- Numbers
+
+pub natural-long : (n : ℕ) (old between new : List ℕ)
+    → 10 ≤ n
+    → between ≡ old ++ of_natural (n / 10)
+    → new ≡ between ++ [ 48 + n % 10 ]
+    → new ≡ old ++ of_natural n
+natural-long n old between new large between-is new-is =
+    let test : ltb n 10 ≡ false = grind only large in
+    new-is
+    ∙ ap (λ it. it ++ [ 48 + n % 10 ]) between-is
+    ∙ append_assoc old (of_natural (n / 10)) [ 48 + n % 10 ]
+    ∙ ap (λ it. old ++ it)
+        (sym (last_digit n ∙ ap (λ t. cond t [] (of_natural (n / 10)) ++ [ 48 + n % 10 ]) test))
+
+pub natural-short :
+    (n : ℕ) (old new : List ℕ) → n < 10 → new ≡ old ++ [ 48 + n % 10 ] → new ≡ old ++ of_natural n
+natural-short n old new small new-is =
+    let test : ltb n 10 ≡ true = grind only small in
+    new-is
+    ∙ ap (λ it. old ++ it)
+        (sym (last_digit n ∙ ap (λ t. cond t [] (of_natural (n / 10)) ++ [ 48 + n % 10 ]) test))
+
+pub sign-is : (value : ℤ) (old new : List ℕ)
+    → ((value <ℤ pos 0) × (new ≡ old ++ [ 45 ])) ⊎ ((pos 0 ≤ℤ value) × (new ≡ old))
+    → new ≡ old ++ sign_text value
+sign-is (pos _) old _ (inr (_, is)) = is ∙ sym (append-nil old)
+sign-is (negsuc _) _ _ (inl (_, is)) = is
+sign-is (pos n) _ _ (inl (wrong, _)) = absurd (grind (integers, wrong))
+sign-is (negsuc n) _ _ (inr (wrong, _)) = absurd (grind (integers, wrong))
+
+-- The library's `magnitude` is the same.
+pub magnitude-is : (value : ℤ) → integer.magnitude value ≡ magnitude value
+magnitude-is (pos _) = refl
+magnitude-is (negsuc n) = let it : suc n ≡ n + 1 = omega in it
+
+pub short-number : (n : ℕ) → n < 1000000000000000 → ltb n (10 ^ 15) ≡ true
+short-number n small = grind only small
+
+pub long-number : (n : ℕ) → 1000000000000000 ≤ n → ltb n (10 ^ 15) ≡ false
+long-number n large = grind only large
+
+pub integer-is : (sign digits old between new : List ℕ)
+    → between ≡ old ++ sign
+    → new ≡ between ++ digits
+    → new ≡ old ++ (sign ++ digits)
+integer-is sign digits old between new between-is new-is =
+    new-is ∙ ap (λ it. it ++ digits) between-is ∙ append_assoc old sign digits
+
+pub fraction-is : (n : ℕ) (old one new : List ℕ)
+    → one ≡ old ++ [ 48 + n / 100 ]
+    → ((n % 100 ≡ 0) × (new ≡ one))
+      ⊎ (¬ (n % 100 ≡ 0) × (n % 10 ≡ 0) × (new ≡ one ++ [ 48 + n / 10 % 10 ]))
+      ⊎ (¬ (n % 100 ≡ 0)
+          × ¬ (n % 10 ≡ 0)
+          × (new ≡ (one ++ [ 48 + n / 10 % 10 ]) ++ [ 48 + n % 10 ]))
+    → new ≡ old ++ fraction_text n
+fraction-is n old one new one-is cases = elim cases [
+  | inl (none_are, is) ↦
+      let test : eqb (n % 100) 0 ≡ true = grind only none_are in
+      is
+      ∙ one-is
+      ∙ ap (λ it. old ++ it)
+          (sym (
+            ap
+              (λ t. cond t [ 48 + n / 100 ] (
+                cond (eqb (n % 10) 0) [ 48 + n / 100, 48 + n / 10 % 10 ]
+                  [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ]))
+              test))
+  | inr (inl (some_are, none_are, is)) ↦
+      let test : eqb (n % 100) 0 ≡ false = grind only some_are in
+      let test' : eqb (n % 10) 0 ≡ true = grind only none_are in
+      is
+      ∙ ap (λ it. it ++ [ 48 + n / 10 % 10 ]) one-is
+      ∙ append_assoc old [ 48 + n / 100 ] [ 48 + n / 10 % 10 ]
+      ∙ ap (λ it. old ++ it)
+          (sym λ j. cond (test j) [ 48 + n / 100 ] (
+            cond (test' j) [ 48 + n / 100, 48 + n / 10 % 10 ]
+              [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ]))
+  | inr (inr (some_are, more, is)) ↦
+      let test : eqb (n % 100) 0 ≡ false = grind only some_are in
+      let test' : eqb (n % 10) 0 ≡ false = grind only more in
+      is
+      ∙ append_assoc one [ 48 + n / 10 % 10 ] [ 48 + n % 10 ]
+      ∙ ap (λ it. it ++ [ 48 + n / 10 % 10, 48 + n % 10 ]) one-is
+      ∙ append_assoc old [ 48 + n / 100 ] [ 48 + n / 10 % 10, 48 + n % 10 ]
+      ∙ ap (λ it. old ++ it)
+          (sym λ j. cond (test j) [ 48 + n / 100 ] (
+            cond (test' j) [ 48 + n / 100, 48 + n / 10 % 10 ]
+              [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ]))
+]
+
+-- ---- Runs of characters that stay as they are
+
+escaped-in :
+    (run rest : List ℕ) → all is_plain run ≡ true → escaped (run ++ rest) ≡ run ++ escaped rest
+escaped-in [] _ _ = refl
+escaped-in (c ∷ run) rest plain =
+    let test : (eqb c 92 || eqb c 34) ≡ false = grind only plain in
+    let later : all is_plain run ≡ true = grind only plain in
+    ap (λ t. cond t (92 ∷ c ∷ escaped (run ++ rest)) (c ∷ escaped (run ++ rest))) test
+    ∙ ap (λ it. c ∷ it) (escaped-in run rest later)
+
+pub escaped-run :
+    (text : List ℕ) → escaped text ≡ front is_plain text ++ escaped (behind is_plain text)
+escaped-run text =
+    ap escaped (sym (front-behind is_plain text))
+    ∙ escaped-in (front is_plain text) (behind is_plain text) (front-all is_plain text)
+
+pub printable-run :
+    (text : List ℕ) → all is_printable text ≡ all is_printable (behind is_plain text)
+printable-run text =
+    let plain : all is_printable (front is_plain text) ≡ true =
+      all-implies is_plain is_printable (front is_plain text) (λ c is. grind only is)
+        (front-all is_plain text) in
+    ap (all is_printable) (sym (front-behind is_plain text))
+    ∙ all-both is_printable (front is_plain text) (behind is_plain text)
+    ∙ ap (λ b. b && all is_printable (behind is_plain text)) plain
+
+percent-in : (run rest : List ℕ)
+    → all is_unescaped run ≡ true
+    → percent_encoded (run ++ rest) ≡ run ++ percent_encoded rest
+percent-in [] _ _ = refl
+percent-in (c ∷ run) rest plain =
+    let test : (eqb c 37 || eqb c 34) ≡ false = grind only plain in
+    let test' : is_printable c ≡ true = grind only plain in
+    let later : all is_unescaped run ≡ true = grind only plain in
+    let coded = 37 ∷ hex_digit (c / 16) ∷ hex_digit (c % 16) ∷ percent_encoded (run ++ rest) in
+    (λ j. cond (test j) coded (cond (test' j) (c ∷ percent_encoded (run ++ rest)) coded))
+    ∙ ap (λ it. c ∷ it) (percent-in run rest later)
+
+pub percent-run : (text : List ℕ)
+    → percent_encoded text ≡ front is_unescaped text ++ percent_encoded (behind is_unescaped text)
+percent-run text =
+    ap percent_encoded (sym (front-behind is_unescaped text))
+    ∙ percent-in (front is_unescaped text) (behind is_unescaped text) (front-all is_unescaped text)
+
+-- ---- Strings
+
+mod _ (whole out plain rest : List ℕ) (plain-is : plain ≡ front is_plain rest) (after : List ℕ)
+    (after-is : after ≡ behind is_plain rest) where
+  -- After a run: `out` got `plain`.
+  escaped-after : out ++ escaped rest ≡ (out ++ plain) ++ escaped after
+  escaped-after =
+      ap (λ it. out ++ it) (escaped-run rest)
+      ∙ sym (append_assoc out (front is_plain rest) (escaped (behind is_plain rest)))
+      ∙ λ j. (out ++ sym plain-is j) ++ escaped (sym after-is j)
+
+  pub string-more : (c : ℕ) (next : List ℕ)
+      → after ≡ c ∷ next
+      → (c ≡ 34) ⊎ (c ≡ 92)
+      → (all is_printable whole ≡ all is_printable rest)
+      → (out ++ escaped rest ≡ (((out ++ plain) ++ [ 92 ]) ++ [ c ]) ++ escaped next)
+        × (all is_printable whole ≡ all is_printable next)
+  string-more c next is one printable =
+      let test : (eqb c 92 || eqb c 34) ≡ true = grind only one in
+      let good : is_printable c ≡ true = grind only one in
+      (escaped-after
+          ∙ ap (λ it. (out ++ plain) ++ escaped it) is
+          ∙ ap (λ t. (out ++ plain) ++ cond t (92 ∷ c ∷ escaped next) (c ∷ escaped next)) test
+          ∙ sym (
+              append_assoc ((out ++ plain) ++ [ 92 ]) [ c ] (escaped next)
+              ∙ append_assoc (out ++ plain) [ 92 ] (c ∷ escaped next)),
+        printable
+          ∙ printable-run rest
+          ∙ ap (all is_printable) (sym after-is ∙ is)
+          ∙ ap (λ b. b && all is_printable next) good)
+
+  pub text-stops : (c : ℕ)
+      → get_elem? after 0 ≡ some c
+      → ¬ (c ≡ 34)
+      → ¬ (c ≡ 92)
+      → all is_printable whole ≡ all is_printable rest
+      → all is_printable whole ≡ false
+  text-stops c at no_quote no_backslash printable =
+      let stops : is_plain c ≡ false =
+        ap (starts is_plain) (sym (first-is after c at) ∙ after-is) ∙ behind-starts is_plain rest in
+      let bad : is_printable c ≡ false = grind only (stops, no_quote, no_backslash) in
+      printable
+      ∙ printable-run rest
+      ∙ ap (all is_printable) (sym after-is ∙ first-is after c at)
+      ∙ ap (λ b. b && all is_printable (drop 1 after)) bad
+
+  pub string-ends :
+      length after ≡ 0
+      → all is_printable whole ≡ all is_printable rest
+      → (out ++ escaped rest ≡ out ++ plain) × (all is_printable whole ≡ true)
+  string-ends none_are printable =
+      let empty = no_first after none_are in
+      (escaped-after ∙ ap (λ it. (out ++ plain) ++ escaped it) empty ∙ append-nil (out ++ plain),
+        printable ∙ printable-run rest ∙ ap (all is_printable) (sym after-is ∙ empty))
+
+-- The closing quotation mark
+pub closed : (open_text body old before new : List ℕ)
+    → old ++ (open_text ++ body) ≡ before
+    → new ≡ before ++ [ 34 ]
+    → new ≡ old ++ (open_text ++ (body ++ [ 34 ]))
+closed open_text body old before new is new-is =
+    new-is
+    ∙ ap (λ it. it ++ [ 34 ]) (sym is)
+    ∙ append_assoc old (open_text ++ body) [ 34 ]
+    ∙ ap (λ it. old ++ it) (append_assoc open_text body [ 34 ])
+
+mod _ (out plain rest : List ℕ) (plain-is : plain ≡ front is_unescaped rest) (after : List ℕ)
+    (after-is : after ≡ behind is_unescaped rest) where
+  percent-after : out ++ percent_encoded rest ≡ (out ++ plain) ++ percent_encoded after
+  percent-after =
+      ap (λ it. out ++ it) (percent-run rest)
+      ∙ sym
+          (append_assoc out (front is_unescaped rest) (percent_encoded (behind is_unescaped rest)))
+      ∙ λ j. (out ++ sym plain-is j) ++ percent_encoded (sym after-is j)
+
+  pub display-more : (c : ℕ)
+      → get_elem? after 0 ≡ some c
+      → (next : List ℕ) → next ≡ drop 1 after
+      → out ++ percent_encoded rest
+        ≡ ((((out ++ plain) ++ [ 37 ]) ++ [ hex_digit (c / 16) ]) ++ [ hex_digit (c % 16) ])
+          ++ percent_encoded next
+  display-more c at next next-is =
+      let is : after ≡ c ∷ next = first-is after c at ∙ ap (λ it. c ∷ it) (sym next-is) in
+      let stops : is_unescaped c ≡ false =
+        ap (starts is_unescaped) (sym (first-is after c at) ∙ after-is)
+        ∙ behind-starts is_unescaped rest in
+      percent-after
+      ∙ ap (λ it. (out ++ plain) ++ percent_encoded it) is
+      ∙ ap (λ it. (out ++ plain) ++ it) (coded c next stops)
+      ∙ sym (
+          append_assoc (((out ++ plain) ++ [ 37 ]) ++ [ hex_digit (c / 16) ]) [ hex_digit (c % 16) ]
+            (percent_encoded next)
+          ∙ append_assoc ((out ++ plain) ++ [ 37 ]) [ hex_digit (c / 16) ]
+              (hex_digit (c % 16) ∷ percent_encoded next)
+          ∙ append_assoc (out ++ plain) [ 37 ]
+              (hex_digit (c / 16) ∷ hex_digit (c % 16) ∷ percent_encoded next))
+    where
+      by_test : (special printable : Bool) (as_code as_it_is : List ℕ)
+          → (not special && printable) ≡ false
+          → cond special as_code (cond printable as_it_is as_code) ≡ as_code
+      by_test true _ _ _ _ = refl
+      by_test false false _ _ _ = refl
+      by_test false true _ _ wrong = absurd (cc only wrong)
+
+      coded : (c : ℕ) (next : List ℕ)
+          → is_unescaped c ≡ false
+          → percent_encoded (c ∷ next)
+            ≡ 37 ∷ hex_digit (c / 16) ∷ hex_digit (c % 16) ∷ percent_encoded next
+      coded c next stops =
+          by_test (eqb c 37 || eqb c 34) (is_printable c) _ _
+            let it : (not (eqb c 37 || eqb c 34) && is_printable c) ≡ false = grind only stops in it
+
+  pub display-ends : length after ≡ 0 → out ++ percent_encoded rest ≡ out ++ plain
+  display-ends none_are =
+      percent-after
+      ∙ ap (λ it. (out ++ plain) ++ percent_encoded it) (no_first after none_are)
+      ∙ append-nil (out ++ plain)
+
+-- ---- Byte Sequences
+
+pub bytes-small : (bytes : List ℕ)
+    → ((i byte : ℕ) → get_elem? bytes i ≡ some byte → byte < 256)
+    → all is_byte bytes ≡ true
+bytes-small [] _ = refl
+bytes-small (byte ∷ rest) each =
+    let here = each 0 byte refl in
+    let later = bytes-small rest λ i byte at. each (suc i) byte at in grind only (here, later)
+
+-- ---- Tokens and keys, whose runs are the whole text
+
+mod _ (first is : ℕ → Bool) (text : List ℕ) where
+  pub whole-run : (c : ℕ)
+      → get_elem? text 0 ≡ some c
+      → first c ≡ true
+      → length (front is text) ≡ length text
+      → (starts first text && all is text) ≡ true
+  whole-run c at good same =
+      let started : starts first text ≡ true = ap (starts first) (first-is text c at) ∙ good in
+      let every : all is text ≡ true = is-all text same in grind only (started, every)
+    where
+      is-all : (text : List ℕ) → length (front is text) ≡ length text → all is text ≡ true
+      is-all [] _ = refl
+      is-all (c ∷ text) same = go (is c) refl same (is-all text)
+        where
+          go : (test : Bool)
+              → is c ≡ test
+              → length (cond test (c ∷ front is text) []) ≡ suc (length text)
+              → (length (front is text) ≡ length text → all is text ≡ true)
+              → all is (c ∷ text) ≡ true
+          go true here same later = grind only (here, later (omega only same))
+          go false _ same _ = absurd (omega only same)
+
+  pub no-run :
+      (length text ≡ 0)
+        ⊎ ((c : ℕ) × (get_elem? text 0 ≡ some c) × (first c ≡ false))
+        ⊎ ¬ (length (front is text) ≡ length text)
+      → (starts first text && all is text) ≡ false
+  no-run (inl none_are) = let empty = ap (starts first) (no_first text none_are) in grind only empty
+  no-run (inr (inl (c, at, bad))) =
+      let started : starts first text ≡ false = ap (starts first) (first-is text c at) ∙ bad in
+      grind only started
+  no-run (inr (inr other)) = go (all is text) refl
+    where
+      full : (text : List ℕ) → all is text ≡ true → front is text ≡ text
+      full [] _ = refl
+      full (c ∷ text) every =
+          let here : is c ≡ true = grind only every in
+          let later : all is text ≡ true = grind only every in
+          ap (λ t. cond t (c ∷ front is text) []) here ∙ ap (λ it. c ∷ it) (full text later)
+
+      go : (every : Bool) → all is text ≡ every → (starts first text && all is text) ≡ false
+      go false is-false = grind only is-false
+      go true every = absurd (other (ap length (full text every)))
+
+-- ---- Parameters
+
+pub nothing-first : (output : List ℕ) (more : Option (List ℕ))
+    → after output (joined (some []) more) ≡ after output more
+nothing-first output more = after-text output [] more ∙ ap (λ it. after it more) (append-nil output)
+
+pub joined-assoc : (a b c : Option (List ℕ)) → joined (joined a b) c ≡ joined a (joined b c)
+joined-assoc none _ _ = refl
+joined-assoc (some _) none _ = refl
+joined-assoc (some _) (some _) none = refl
+joined-assoc (some a) (some b) (some c) = ap some (append_assoc a b c)
+
+mod _ (params : List (List ℕ × BareItem)) (i : ℕ) (entry : List ℕ × BareItem)
+    (at : get_elem? params i ≡ some entry) (out semicolon : List ℕ)
+    (semicolon-is : semicolon ≡ out ++ [ 59 ]) (name : List ℕ) (done : Bool)
+    (adds : Adds (key_text entry.0) semicolon name done) where
+  parameter-first :
+      after out (parameters_text (drop i params))
+      ≡ after semicolon (
+          joined
+            (key_text entry.0)
+            (joined (parameter_value_text entry.1) (parameters_text (drop (i + 1) params))))
+  parameter-first =
+      ap (λ it. after out (parameters_text it)) (drop_next params i at)
+      ∙ after-text out [ 59 ] _
+      ∙ ap
+          (λ it. after it (
+            joined (key_text entry.0)
+              (joined (parameter_value_text entry.1) (parameters_text (drop (i + 1) params)))))
+          (sym semicolon-is)
+
+  pub parameter-no_key : done ≡ false → after out (parameters_text (drop i params)) ≡ none
+  parameter-no_key failed =
+      parameter-first ∙ after-failed (key_text entry.0) _ semicolon name done adds failed
+
+  parameter-value :
+      done ≡ true
+      → after out (parameters_text (drop i params))
+        ≡ after name (joined (parameter_value_text entry.1) (parameters_text (drop (i + 1) params)))
+  parameter-value did =
+      parameter-first ∙ after-done (key_text entry.0) _ semicolon name done adds did
+
+  pub parameter-true :
+      done ≡ true
+      → is_true entry.1 ≡ true
+      → after out (parameters_text (drop i params))
+        ≡ after name (parameters_text (drop (i + 1) params))
+  parameter-true did is =
+      parameter-value did
+      ∙ ap (λ it. after name (joined it (parameters_text (drop (i + 1) params))))
+          (true-text entry.1 is)
+      ∙ nothing-first name (parameters_text (drop (i + 1) params))
+
+  mod _ (did : done ≡ true) (is : is_true entry.1 ≡ false) (equals next : List ℕ)
+      (equals-is : equals ≡ name ++ [ 61 ]) (done' : Bool)
+      (adds' : Adds (bare_item_text entry.1) equals next done') where
+    parameter-equals :
+        after out (parameters_text (drop i params))
+        ≡ after equals (joined (bare_item_text entry.1) (parameters_text (drop (i + 1) params)))
+    parameter-equals =
+        parameter-value did
+        ∙ ap (λ it. after name (joined it (parameters_text (drop (i + 1) params))))
+            (other-text entry.1 is)
+        ∙ ap (after name) (
+            joined-assoc (some [ 61 ]) (bare_item_text entry.1)
+              (parameters_text (drop (i + 1) params)))
+        ∙ after-text name [ 61 ] _
+        ∙ ap
+            (λ it.
+              after it (joined (bare_item_text entry.1) (parameters_text (drop (i + 1) params))))
+            (sym equals-is)
+
+    pub parameter-no_value : done' ≡ false → after out (parameters_text (drop i params)) ≡ none
+    parameter-no_value failed =
+        parameter-equals ∙ after-failed (bare_item_text entry.1) _ equals next done' adds' failed
+
+    pub parameter-more :
+        done' ≡ true
+        → after out (parameters_text (drop i params))
+          ≡ after next (parameters_text (drop (i + 1) params))
+    parameter-more did' =
+        parameter-equals ∙ after-done (bare_item_text entry.1) _ equals next done' adds' did'
+
+pub parameters-past : (params : List (List ℕ × BareItem)) (i : ℕ) (out : List ℕ)
+    → length params ≤ i
+    → after out (parameters_text (drop i params)) ≡ some out
+parameters-past params i out past =
+    ap (λ it. after out (parameters_text it)) (drop_of_length-le params {i = i} past)
+    ∙ after-nothing out
+
+-- ---- Members
+
+-- What comes before the next member
+abbrev pub Between : (between : List ℕ) (i : ℕ) (out new : List ℕ) → Type 0
+Between between i out new = ((0 < i) × (new ≡ out ++ between)) ⊎ ((i ≤ 0) × (new ≡ out))
+
+pub date-adds : (seconds : ℤ) (old between new : List ℕ) (done : Bool)
+    → between ≡ old ++ [ 64 ]
+    → Adds (integer_text seconds) between new done
+    → Adds (date_text seconds) old new done
+date-adds seconds old between new done between-is = go (integer_text seconds)
+  where
+    go : (step : Option (List ℕ))
+        → Adds step between new done
+        → Adds (and_then step λ text. some (64 ∷ text)) old new done
+    go none failed = failed
+    go (some text) (did, is) =
+        (did, is ∙ ap (λ it. it ++ text) between-is ∙ append_assoc old [ 64 ] text)
+
+mod _ {A : Type 0} (one : A → Option (List ℕ)) (between : List ℕ) (items : List A) (i : ℕ)
+    (out : List ℕ) where
+  pub member-past :
+      length items ≤ i → after out (members one between (eqb i 0) (drop i items)) ≡ some out
+  member-past past =
+      ap (λ it. after out (members one between (eqb i 0) it)) (drop_of_length-le items {i = i} past)
+      ∙ ap (after out) (members-none one between (eqb i 0))
+      ∙ after-nothing out
+
+  mod _ (it : A) (at : get_elem? items i ≡ some it) (middle : List ℕ)
+      (middle-is : Between between i out middle) where
+    pub member-first :
+        after out (members one between (eqb i 0) (drop i items))
+        ≡ after middle (joined (one it) (members one between false (drop (i + 1) items)))
+    member-first =
+        ap (λ it. after out (members one between (eqb i 0) it)) (drop_next items i at)
+        ∙ elim middle-is [
+          | inl (later, is) ↦
+              let test : eqb i 0 ≡ false = grind only later in
+              ap (λ t. after out (members one between t (it ∷ drop (i + 1) items))) test
+              ∙ ap (after out) (members-next one between it (drop (i + 1) items))
+              ∙ after-text out between _
+              ∙ ap
+                  (λ new.
+                    after new (joined (one it) (members one between false (drop (i + 1) items))))
+                  (sym is)
+          | inr (now, is) ↦
+              let test : eqb i 0 ≡ true = grind only now in
+              ap (λ t. after out (members one between t (it ∷ drop (i + 1) items))) test
+              ∙ ap (after out) (members-first one between it (drop (i + 1) items))
+              ∙ ap
+                  (λ new.
+                    after new (joined (one it) (members one between false (drop (i + 1) items))))
+                  (sym is)
+        ]
+
+    pub member-fails : (new : List ℕ) (done : Bool)
+        → Adds (one it) middle new done
+        → done ≡ false
+        → after out (members one between (eqb i 0) (drop i items)) ≡ none
+    member-fails new done adds failed =
+        member-first ∙ after-failed (one it) _ middle new done adds failed
+
+    pub next-member : (new : List ℕ) (next : ℕ)
+        → next ≡ i + 1
+        → after new (members one between false (drop (i + 1) items))
+          ≡ after new (members one between (eqb next 0) (drop next items))
+    next-member new next next-is =
+        let test : eqb next 0 ≡ false = grind only next-is in
+        λ j. after new (members one between (sym test j) (drop (sym next-is j) items))
+
+    pub member-more : (new : List ℕ) (done : Bool)
+        → Adds (one it) middle new done
+        → done ≡ true
+        → (next : ℕ) → next ≡ i + 1
+        → after out (members one between (eqb i 0) (drop i items))
+          ≡ after new (members one between (eqb next 0) (drop next items))
+    member-more new done adds did next next-is =
+        member-first ∙ after-done (one it) _ middle new done adds did ∙ next-member new next next-is
+
+-- The members of a dictionary have two parts.
+pub adds-both : (one two : Option (List ℕ)) (old middle new : List ℕ) (done done' : Bool)
+    → Adds one old middle done
+    → done ≡ true
+    → Adds two middle new done'
+    → Adds (joined one two) old new done'
+adds-both none _ _ _ _ _ _ failed did _ = absurd (cc only (failed, did))
+adds-both (some _) none _ _ _ _ _ _ _ failed = failed
+adds-both (some text) (some more) old middle new _ _ adds _ adds' =
+    (adds'.0, adds'.1 ∙ ap (λ it. it ++ more) adds.1 ∙ append_assoc old text more)
+
+pub adds-neither : (one two : Option (List ℕ)) (old middle : List ℕ) (done : Bool)
+    → Adds one old middle done
+    → done ≡ false
+    → joined one two ≡ none
+adds-neither none _ _ _ _ _ _ = refl
+adds-neither (some _) _ _ _ _ adds failed = absurd (cc only (adds.0, failed))

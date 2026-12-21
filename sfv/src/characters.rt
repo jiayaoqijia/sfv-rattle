@@ -1,0 +1,162 @@
+// Copyright 2026 The sfv-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The classes of characters, and where a run of one class ends.
+
+#[inline]
+pub(crate) fn is_digit(c: u8) -> bool
+    ensures { result ≡ specs.is_digit c }
+{
+    c >= b'0' && c <= b'9'
+}
+
+#[inline]
+fn is_lcalpha(c: u8) -> bool
+    ensures { result ≡ specs.is_lcalpha c }
+{
+    c >= b'a' && c <= b'z'
+}
+
+#[inline]
+fn is_alpha(c: u8) -> bool
+    ensures { result ≡ specs.is_alpha c }
+{
+    (c >= b'A' && c <= b'Z') || is_lcalpha(c)
+}
+
+#[inline]
+pub(crate) fn is_printable(c: u8) -> bool
+    ensures { result ≡ specs.is_printable c }
+{
+    c >= 32 && c <= 126
+}
+
+#[inline]
+pub(crate) fn starts_key(c: u8) -> bool
+    ensures { result ≡ specs.starts_key c }
+{
+    is_lcalpha(c) || c == b'*'
+}
+
+#[inline]
+fn is_key(c: u8) -> bool
+    ensures { result ≡ specs.is_key c }
+{
+    is_lcalpha(c) || is_digit(c) || c == b'_' || c == b'-' || c == b'.' || c == b'*'
+}
+
+#[inline]
+pub(crate) fn starts_token(c: u8) -> bool
+    ensures { result ≡ specs.starts_token c }
+{
+    is_alpha(c) || c == b'*'
+}
+
+#[inline]
+fn is_token(c: u8) -> bool
+    ensures { result ≡ specs.is_token c }
+{
+    // These are the printable characters but for the space and `"(),;<=>?@[\]{}`.
+    is_alpha(c)
+        || is_digit(c)
+        || c == b'!'
+        || (c >= b'#' && c <= b'\'')
+        || c == b'*'
+        || c == b'+'
+        || (c >= b'-' && c <= b'/')
+        || c == b':'
+        || (c >= b'^' && c <= b'`')
+        || c == b'|'
+        || c == b'~'
+}
+
+/// What a string can have as it is: all but `"` and `\`.
+#[inline]
+fn is_plain(c: u8) -> bool
+    ensures { result ≡ specs.is_plain c }
+{
+    is_printable(c) && c != b'"' && c != b'\\'
+}
+
+/// What a display string can have as it is: all but `"` and `%`.
+#[inline]
+pub(crate) fn is_unescaped(c: u8) -> bool
+    ensures { result ≡ specs.is_unescaped c }
+{
+    is_printable(c) && c != b'"' && c != b'%'
+}
+
+// ---- How many characters of a class there are at the start
+
+pub(crate) fn key_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.front specs.is_key text.now) }
+{
+    let mut i = 0;
+    while i < text.len() && is_key(text[i]) {
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn token_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.front specs.is_token text.now) }
+{
+    let mut i = 0;
+    while i < text.len() && is_token(text[i]) {
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn plain_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.front specs.is_plain text.now) }
+{
+    let mut i = 0;
+    while i < text.len() && is_plain(text[i]) {
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn unescaped_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.front specs.is_unescaped text.now) }
+{
+    let mut i = 0;
+    while i < text.len() && is_unescaped(text[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// How many characters come before the first colon, or how many there are.
+pub(crate) fn content_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.front specs.is_no_colon text.now) }
+{
+    let mut i = 0;
+    while i < text.len() && text[i] != b':' {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+pub(crate) fn sp_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.front specs.is_sp text.now) }
+{
+    let mut i = 0;
+    while i < text.len() && text[i] == b' ' {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+pub(crate) fn ows_len(text: &[u8]) -> usize
+    ensures { result ≡ length (specs.front specs.is_ows text.now) }
+{
+    let mut i = 0;
+    while i < text.len() && (text[i] == b' ' || text[i] == b'\t') {
+        i += 1;
+    }
+    i
+}

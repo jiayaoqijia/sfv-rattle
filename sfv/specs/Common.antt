@@ -1,0 +1,118 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the algorithms of RFC 9651 have in common.
+--
+-- `front`, `behind`, `starts` and `all` are from semver-rattle, by the same authors.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.core.specs.Traits.Cmp use list_eq
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Texts
+
+abbrev pub all : (ℕ → Bool) → List ℕ → Bool
+all _ [] = true
+all is (c ∷ rest) = is c && all is rest
+
+abbrev pub is_empty : List ℕ → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+-- Whether there is a first character, and it is such a one.
+abbrev pub starts : (ℕ → Bool) → List ℕ → Bool
+starts _ [] = false
+starts is (c ∷ _) = is c
+
+-- The longest prefix of such characters, and what comes after it.
+abbrev pub front : (ℕ → Bool) → List ℕ → List ℕ
+front _ [] = []
+front is (c ∷ rest) = cond (is c) (c ∷ front is rest) []
+
+abbrev pub behind : (ℕ → Bool) → List ℕ → List ℕ
+behind _ [] = []
+behind is (c ∷ rest) = cond (is c) (behind is rest) (c ∷ rest)
+
+abbrev pub without_first : List ℕ → List ℕ
+without_first [] = []
+without_first (_ ∷ rest) = rest
+
+-- ---- Steps that may fail
+
+-- `none` is what the RFC calls to fail. A step that fails makes the whole fail.
+abbrev pub and_then : {A B : Type 0} → Option A → (A → Option B) → Option B
+and_then none _ = none
+and_then (some a) next = next a
+
+-- What an algorithm for parsing gives: the value, and what is left of input_string.
+abbrev pub Parsed : Type 0 → Type 0
+Parsed A = Option (A × List ℕ)
+
+-- ---- "While input_string is not empty"
+
+-- The body of a loop, for `State` that it builds up. It gets the loop itself, to go on with.
+abbrev pub Loop : (State A : Type 0) → Type 0
+Loop State A = List ℕ → State → Parsed A
+
+abbrev pub passes : {State A : Type 0} → (Loop State A → Loop State A) → (count : ℕ) → Loop State A
+passes _ zero _ _ = none
+passes body (suc count) input state = body (passes body count) input state
+
+-- Each pass takes at least a character, so that there are never more passes than this. `Laws.Loops` proves that
+-- `while body input state` is `body (while body) input state`, for each body here.
+abbrev pub while : {State A : Type 0} → (Loop State A → Loop State A) → Loop State A
+while body input state = passes body (suc (length input)) input state
+
+-- ---- Ordered maps
+
+abbrev pub same_text : List ℕ → List ℕ → Bool
+same_text = list_eq eqb
+
+-- "If [the map] already contains a key [...], overwrite its value [...]. Otherwise, append."
+abbrev pub put : {V : Type 0} → List ℕ → V → List (List ℕ × V) → List (List ℕ × V)
+put key value [] = [ (key, value) ]
+put key value ((other, old) ∷ rest) =
+    cond (same_text other key) ((other, value) ∷ rest) ((other, old) ∷ put key value rest)
+
+abbrev pub lookup : {V : Type 0} → List ℕ → List (List ℕ × V) → Option V
+lookup _ [] = none
+lookup key ((other, value) ∷ rest) = cond (same_text other key) (some value) (lookup key rest)
+
+-- ---- Numbers
+
+abbrev pub magnitude : ℤ → ℕ
+magnitude (pos n) = n
+magnitude (negsuc n) = n + 1
+
+-- ---- For contracts
+
+-- A slice that is left stands for its bytes.
+abbrev pub seen : {A : Type 0} → Option (A × RefValue (List ℕ)) → Parsed A
+seen none = none
+seen (some (value, rest)) = some (value, rest.now)
+
+abbrev pub valued : {A : Type 0} → Parsed A → Option A
+valued none = none
+valued (some (value, _)) = some value
+
+abbrev pub ok : {A E : Type 0} → Result A E → Option A
+ok (Ok value) = some value
+ok (Err _) = none
+
+-- `none` if nothing is found, and else the same behind a reference
+abbrev pub referent : {A : Type 0} → Option (RefValue A) → Option A
+referent none = none
+referent (some it) = some it.now
+
+-- What a serializer adds to the output, unless it fails
+abbrev pub Adds : Option (List ℕ) → (old new : List ℕ) → Bool → Type 0
+Adds (some text) old new done = (done ≡ true) × (new ≡ old ++ text)
+Adds none _ _ done = done ≡ false

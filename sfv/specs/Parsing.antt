@@ -1,0 +1,284 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- RFC 9651, section 4.2: Parsing Structured Fields. The section numbers and what is in quotes are that document's.
+--
+-- Each algorithm gets input_string, the list of its bytes. It gives the value and what is left of input_string, or
+-- `none` where the RFC says to fail. A Decimal is its number of thousandths.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.Decimal use value_after
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.sfv.specs.Base64 use decode
+from Rattle.sfv.specs.Characters use
+    is_ascii, is_digit, is_key, is_ows, is_printable, is_sp, is_token, starts_key, starts_token
+from Rattle.sfv.specs.Common use
+    Loop, Parsed, all, and_then, behind, front, is_empty, put, starts, while, without_first
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- "Discard any leading SP characters" and "Discard any leading OWS characters"
+abbrev pub skip_sp : List ℕ → List ℕ
+skip_sp = behind is_sp
+
+abbrev pub skip_ows : List ℕ → List ℕ
+skip_ows = behind is_ows
+
+-- ---- 4.2.3.3. Parsing a Key
+
+abbrev pub key : List ℕ → Parsed (List ℕ)
+key input = cond (starts starts_key input) (some (front is_key input, behind is_key input)) none
+
+-- ---- 4.2.4. Parsing an Integer or Decimal
+
+-- Step 7. `number` is input_number, and `is_decimal` says which type it has. After ".", there is no need to test the
+-- length again, since it is at most 13.
+abbrev pub number_loop : (is_decimal : Bool) (input number : List ℕ) → Parsed (Bool × List ℕ)
+number_loop is_decimal [] number = some ((is_decimal, number), [])
+number_loop is_decimal (c ∷ rest) number =
+    cond (is_digit c)
+      (cond (ltb (cond is_decimal 16 15) (length (number ++ [ c ]))) none
+        (number_loop is_decimal rest (number ++ [ c ])))
+      (cond (not is_decimal && eqb c 46)
+        (cond (ltb 12 (length number)) none (number_loop true rest (number ++ [ 46 ])))
+        (some ((is_decimal, number), c ∷ rest)))
+
+abbrev pub is_no_point : ℕ → Bool
+is_no_point c = not (eqb c 46)
+
+abbrev pub after_point : List ℕ → List ℕ
+after_point number = without_first (behind is_no_point number)
+
+-- A numeral with a point and at most three digits after it
+abbrev pub thousandths : List ℕ → ℕ
+thousandths number =
+    value_after 0 (front is_no_point number) * 1000 + value_after 0 (take 3 (after_point number ++ [ 48, 48, 48 ]))
+
+-- Steps 8 to 11
+abbrev pub number_value : (sign : ℤ) → Bool × List ℕ → Option BareItem
+number_value sign (false, number) = some (BareItem.Integer (sign *ℤ pos (value_after 0 number)))
+number_value sign (true, number) =
+    cond (is_empty (after_point number)) none
+      (cond (ltb 3 (length (after_point number))) none
+        (some (BareItem.Decimal (record { thousandths = sign *ℤ pos (thousandths number) }))))
+
+abbrev pub unsigned_number : (sign : ℤ) → List ℕ → Parsed BareItem
+unsigned_number sign input =
+    cond (starts is_digit input)
+      (and_then (number_loop false input []) λ it. and_then (number_value sign it.0) λ value. some (value, it.1)) none
+
+abbrev pub number : List ℕ → Parsed BareItem
+number input =
+    cond (starts (eqb 45) input) (unsigned_number (negsuc 0) (without_first input)) (unsigned_number (pos 1) input)
+
+-- ---- 4.2.5. Parsing a String
+
+-- Step 4, where `output` is output_string, and `is_escaped` says that a backslash came just before.
+abbrev pub string_loop : (is_escaped : Bool) (input output : List ℕ) → Parsed (List ℕ)
+string_loop _ [] _ = none
+string_loop true (c ∷ rest) output =
+    cond (eqb c 34 || eqb c 92) (string_loop false rest (output ++ [ c ])) none
+string_loop false (c ∷ rest) output =
+    cond (eqb c 92) (string_loop true rest output)
+      (cond (eqb c 34) (some (output, rest))
+        (cond (is_printable c) (string_loop false rest (output ++ [ c ])) none))
+
+abbrev pub string : List ℕ → Parsed (List ℕ)
+string input = cond (starts (eqb 34) input) (string_loop false (without_first input) []) none
+
+-- ---- 4.2.6. Parsing a Token
+
+abbrev pub token : List ℕ → Parsed (List ℕ)
+token input = cond (starts starts_token input) (some (front is_token input, behind is_token input)) none
+
+-- ---- 4.2.7. Parsing a Byte Sequence
+
+abbrev pub is_no_colon : ℕ → Bool
+is_no_colon c = not (eqb c 58)
+
+-- `decode` also fails on a character that step 6 forbids.
+abbrev pub byte_sequence : List ℕ → Parsed (List ℕ)
+byte_sequence input =
+    cond (starts (eqb 58) input)
+      (let content = front is_no_colon (without_first input) in
+        let after = behind is_no_colon (without_first input) in
+          cond (is_empty after) none (and_then (decode content) λ bytes. some (bytes, without_first after))) none
+
+-- ---- 4.2.8. Parsing a Boolean
+
+abbrev pub boolean : List ℕ → Parsed Bool
+boolean input =
+    cond (starts (eqb 63) input)
+      (let rest = without_first input in
+        cond (starts (eqb 49) rest) (some (true, without_first rest))
+          (cond (starts (eqb 48) rest) (some (false, without_first rest)) none)) none
+
+-- ---- 4.2.9. Parsing a Date
+
+abbrev pub only_integer : BareItem → Option BareItem
+only_integer (BareItem.Integer seconds) = some (BareItem.Date seconds)
+only_integer _ = none
+
+abbrev pub date : List ℕ → Parsed BareItem
+date input =
+    cond (starts (eqb 64) input)
+      (and_then (number (without_first input)) λ it. and_then (only_integer it.0) λ value. some (value, it.1)) none
+
+-- ---- 4.2.10. Parsing a Display String
+
+-- 0-9 and lowercase a-f
+abbrev pub is_hex : ℕ → Bool
+is_hex c = is_digit c || leb 97 c && leb c 102
+
+abbrev pub hex_value : ℕ → ℕ
+hex_value c = cond (is_digit c) (c - 48) (c - 87)
+
+-- What the next character is: any, or the first or second one of octet_hex
+pub data Awaits : Type 0 where
+  Any : Awaits
+  First : Awaits
+  Second : (first : ℕ) → Awaits
+
+-- Step 4, where `output` is byte_array. The value is the text's UTF-8.
+abbrev pub display_loop : Awaits → (input output : List ℕ) → Parsed (List ℕ)
+display_loop _ [] _ = none
+display_loop First (c ∷ rest) output = cond (is_hex c) (display_loop (Second (hex_value c)) rest output) none
+display_loop (Second first) (c ∷ rest) output =
+    cond (is_hex c) (display_loop Any rest (output ++ [ first * 16 + hex_value c ])) none
+display_loop Any (c ∷ rest) output =
+    cond (is_printable c)
+      (cond (eqb c 37) (display_loop First rest output)
+        (cond (eqb c 34) (cond (is_utf8 output) (some (output, rest)) none)
+          (display_loop Any rest (output ++ [ c ])))) none
+
+abbrev pub display_string : List ℕ → Parsed (List ℕ)
+display_string input =
+    cond (starts (eqb 37) input && starts (eqb 34) (without_first input))
+      (display_loop Any (without_first (without_first input)) []) none
+
+-- ---- 4.2.3.1. Parsing a Bare Item
+
+abbrev pub tagged : {A : Type 0} → (A → BareItem) → Parsed A → Parsed BareItem
+tagged _ none = none
+tagged make (some (value, rest)) = some (make value, rest)
+
+abbrev pub bare_item : List ℕ → Parsed BareItem
+bare_item input =
+    cond (starts (λ c. eqb c 45 || is_digit c) input) (number input)
+      (cond (starts (eqb 34) input) (tagged BareItem.String (string input))
+        (cond (starts starts_token input) (tagged BareItem.Token (token input))
+          (cond (starts (eqb 58) input) (tagged BareItem.ByteSequence (byte_sequence input))
+            (cond (starts (eqb 63) input) (tagged BareItem.Boolean (boolean input))
+              (cond (starts (eqb 64) input) (date input)
+                (cond (starts (eqb 37) input) (tagged BareItem.DisplayString (display_string input)) none))))))
+
+-- ---- 4.2.3.2. Parsing Parameters
+
+abbrev pub Parameters : Type 0
+Parameters = List (List ℕ × BareItem)
+
+-- Steps 2.5 and 2.6
+abbrev pub parameter_value : List ℕ → Parsed BareItem
+parameter_value input =
+    cond (starts (eqb 61) input) (bare_item (without_first input)) (some (BareItem.Boolean true, input))
+
+abbrev pub parameters_body : Loop Parameters Parameters → Loop Parameters Parameters
+parameters_body again input parameters =
+    cond (starts (eqb 59) input)
+      (and_then (key (skip_sp (without_first input))) λ key. and_then (parameter_value key.1) λ value.
+        again value.1 (put key.0 value.0 parameters)) (some (parameters, input))
+
+abbrev pub parameters : List ℕ → Parsed Parameters
+parameters input = while parameters_body input []
+
+-- ---- 4.2.3. Parsing an Item
+
+abbrev pub item : List ℕ → Parsed Item
+item input =
+    and_then (bare_item input) λ bare. and_then (parameters bare.1) λ params.
+      some (record { bare_item = bare.0; params = params.0 }, params.1)
+
+-- ---- 4.2.1.2. Parsing an Inner List
+
+abbrev pub inner_list_end : List Item → List ℕ → Parsed InnerList
+inner_list_end items input =
+    and_then (parameters input) λ params. some (record { items = items; params = params.0 }, params.1)
+
+-- Step 3
+abbrev pub inner_list_body : Loop (List Item) InnerList → Loop (List Item) InnerList
+inner_list_body again input items =
+    cond (is_empty input) none
+      (cond (starts (eqb 41) (skip_sp input)) (inner_list_end items (without_first (skip_sp input)))
+        (and_then (item (skip_sp input)) λ next.
+          cond (starts (λ c. eqb c 32 || eqb c 41) next.1) (again next.1 (items ++ [ next.0 ])) none))
+
+abbrev pub inner_list : List ℕ → Parsed InnerList
+inner_list input = cond (starts (eqb 40) input) (while inner_list_body (without_first input) []) none
+
+-- ---- 4.2.1.1. Parsing an Item or Inner List
+
+abbrev pub in_list : Parsed InnerList → Parsed ListEntry
+in_list none = none
+in_list (some (value, rest)) = some (ListEntry.InnerList value, rest)
+
+abbrev pub in_item : Parsed Item → Parsed ListEntry
+in_item none = none
+in_item (some (value, rest)) = some (ListEntry.Item value, rest)
+
+abbrev pub item_or_inner_list : List ℕ → Parsed ListEntry
+item_or_inner_list input = cond (starts (eqb 40) input) (in_list (inner_list input)) (in_item (item input))
+
+-- ---- What Lists and Dictionaries share: steps 2.2 to 2.6 of 4.2.1, and steps 2.6 to 2.10 of 4.2.2
+
+-- What comes after a member: nothing at the end, and else the next member. The loop ends at the end.
+abbrev pub after_member : List ℕ → Option (List ℕ)
+after_member input =
+    let rest = skip_ows input in
+      cond (is_empty rest) (some [])
+        (cond (starts (eqb 44) rest)
+          (cond (is_empty (skip_ows (without_first rest))) none (some (skip_ows (without_first rest)))) none)
+
+-- `member` reads one member and adds it to the others.
+abbrev pub members_body : {S : Type 0} → (member : List ℕ → S → Parsed S) → Loop S S → Loop S S
+members_body member again input members =
+    cond (is_empty input) (some (members, []))
+      (and_then (member input members) λ next. and_then (after_member next.1) λ rest. again rest next.0)
+
+-- ---- 4.2.1. Parsing a List
+
+abbrev pub list_member : List ℕ → List ListEntry → Parsed (List ListEntry)
+list_member input members = and_then (item_or_inner_list input) λ it. some (members ++ [ it.0 ], it.1)
+
+abbrev pub list : List ℕ → Parsed (List ListEntry)
+list input = while (members_body list_member) input []
+
+-- ---- 4.2.2. Parsing a Dictionary
+
+abbrev pub Dictionary : Type 0
+Dictionary = List (List ℕ × ListEntry)
+
+-- Steps 2.2 and 2.3
+abbrev pub dictionary_value : List ℕ → Parsed ListEntry
+dictionary_value input =
+    cond (starts (eqb 61) input) (item_or_inner_list (without_first input))
+      (and_then (parameters input) λ params.
+        some (ListEntry.Item (record { bare_item = BareItem.Boolean true; params = params.0 }), params.1))
+
+abbrev pub dictionary_member : List ℕ → Dictionary → Parsed Dictionary
+dictionary_member input members =
+    and_then (key input) λ key. and_then (dictionary_value key.1) λ value. some (put key.0 value.0 members, value.1)
+
+abbrev pub dictionary : List ℕ → Parsed Dictionary
+dictionary input = while (members_body dictionary_member) input []
+
+-- ---- 4.2. Parsing Structured Fields
+
+abbrev pub parse : {A : Type 0} → (List ℕ → Parsed A) → (input_bytes : List ℕ) → Option A
+parse algorithm input =
+    cond (all is_ascii input)
+      (and_then (algorithm (skip_sp input)) λ output. cond (is_empty (skip_sp output.1)) (some output.0) none) none

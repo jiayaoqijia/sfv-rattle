@@ -1,0 +1,205 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a serializer adds to an output, one algorithm after another.
+
+from Prim.Native.Nat use ℕ
+from Rattle.sfv.specs.Common use Adds, all, and_then
+from Rattle.sfv.specs.Parsing use Dictionary, Parameters
+from Rattle.sfv.specs.Serializing use
+    bare_item_text, dictionary_text, entry_text, is_true, item_text, items_text, joined, key_text,
+    list_text, member_text, member_value_text, parameter_value_text, parameters_text
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The whole output after a step
+pub after : (output : List ℕ) (step : Option (List ℕ)) → Option (List ℕ)
+after output step = and_then step λ text. some (output ++ text)
+
+pub after-some : (output text : List ℕ) → after output (some text) ≡ some (output ++ text)
+unfolding after
+after-some _ _ = refl
+
+pub after-nothing : (output : List ℕ) → after output (some []) ≡ some output
+unfolding after
+after-nothing output = ap some (append-nil output)
+
+pub after-text : (output text : List ℕ) (step : Option (List ℕ))
+    → after output (joined (some text) step) ≡ after (output ++ text) step
+unfolding after
+after-text _ _ none = refl
+after-text output text (some more) = ap some (sym (append_assoc output text more))
+
+-- A step that a function did
+pub after-done : (step more : Option (List ℕ)) (old new : List ℕ) (done : Bool)
+    → Adds step old new done
+    → done ≡ true
+    → after old (joined step more) ≡ after new more
+unfolding after
+after-done none _ _ _ done failed did = absurd (cc only (failed, did))
+after-done (some text) none _ _ _ _ _ = refl
+after-done (some text) (some more) old new _ adds _ =
+    ap some (sym (append_assoc old text more) ∙ ap (λ it. it ++ more) (sym adds.1))
+
+pub after-failed : (step more : Option (List ℕ)) (old new : List ℕ) (done : Bool)
+    → Adds step old new done
+    → done ≡ false
+    → after old (joined step more) ≡ none
+unfolding after
+after-failed none _ _ _ _ _ _ = refl
+after-failed (some _) _ _ _ _ adds failed = absurd (cc only (adds.0, failed))
+
+pub adds-is :
+    (step : Option (List ℕ)) (old new : List ℕ) → after old step ≡ some new → Adds step old new true
+unfolding after
+adds-is none _ _ is = absurd (cc only is)
+adds-is (some text) _ _ is = (refl, sym (cc only is))
+
+pub adds-none :
+    (step : Option (List ℕ)) (old new : List ℕ) → after old step ≡ none → Adds step old new false
+unfolding after
+adds-none none _ _ _ = refl
+adds-none (some _) _ _ is = absurd (cc only is)
+
+-- The last step, when the output has had `more` other steps before
+pub adds-last : (whole last : Option (List ℕ)) (old middle new : List ℕ) (done : Bool)
+    → after old whole ≡ after middle last
+    → Adds last middle new done
+    → Adds whole old new done
+unfolding after
+adds-last none none _ _ _ _ _ failed = failed
+adds-last none (some _) _ _ _ _ is _ = absurd (cc only is)
+adds-last (some _) none _ _ _ _ is _ = absurd (cc only is)
+adds-last (some text) (some more) old middle new done is adds =
+    let same : old ++ text ≡ middle ++ more = cc only is in (adds.0, adds.1 ∙ sym same)
+
+-- One step and then the other
+pub then : (old : List ℕ) (step more : Option (List ℕ))
+    → after old (joined step more) ≡ and_then (after old step) λ new. after new more
+unfolding after
+then _ none _ = refl
+then _ (some _) none = refl
+then old (some text) (some more) = ap some (sym (append_assoc old text more))
+
+-- ---- Members, with a text between them
+
+mod _ {A : Type 0} (one : A → Option (List ℕ)) (between : List ℕ) where
+  pub others : List A → Option (List ℕ)
+  others [] = some []
+  others (it ∷ rest) = joined (some between) (joined (one it) (others rest))
+
+  -- All of them, or those from some place on
+  pub members : (is_first : Bool) → List A → Option (List ℕ)
+  members _ [] = some []
+  members true (it ∷ rest) = joined (one it) (others rest)
+  members false (it ∷ rest) = others (it ∷ rest)
+
+  pub members-none : (is_first : Bool) → members is_first [] ≡ some []
+  unfolding members
+  members-none _ = refl
+
+  pub members-first :
+      (it : A) (rest : List A) → members true (it ∷ rest) ≡ joined (one it) (members false rest)
+  unfolding members others
+  members-first it [] = refl
+  members-first it (_ ∷ _) = refl
+
+  pub members-next : (it : A) (rest : List A)
+      → members false (it ∷ rest) ≡ joined (some between) (joined (one it) (members false rest))
+  unfolding members others
+  members-next it [] = refl
+  members-next it (_ ∷ _) = refl
+
+joined-nothing : (step : Option (List ℕ)) → joined step (some []) ≡ step
+joined-nothing none = refl
+joined-nothing (some text) = ap some (append-nil text)
+
+pub items-are : (items : List Item) → items_text items ≡ members item_text [ 32 ] true items
+unfolding members others
+items-are [] = refl
+items-are [ it ] = sym (joined-nothing (item_text it))
+items-are (it ∷ more ∷ rest) =
+    ap (λ all. joined (item_text it) (joined (some [ 32 ]) all)) (items-are (more ∷ rest))
+
+pub list-are : (items : List ListEntry) → list_text items ≡ members entry_text [ 44, 32 ] true items
+unfolding members others
+list-are [] = refl
+list-are [ it ] = sym (joined-nothing (entry_text it))
+list-are (it ∷ more ∷ rest) =
+    ap (λ all. joined (entry_text it) (joined (some [ 44, 32 ]) all)) (list-are (more ∷ rest))
+
+pub dictionary-are :
+    (items : Dictionary) → dictionary_text items ≡ members member_text [ 44, 32 ] true items
+unfolding members others
+dictionary-are [] = refl
+dictionary-are [ it ] = sym (joined-nothing (member_text it))
+dictionary-are (it ∷ more ∷ rest) =
+    ap (λ all. joined (member_text it) (joined (some [ 44, 32 ]) all))
+      (dictionary-are (more ∷ rest))
+
+-- ---- `true` as a value isn't written.
+
+pub true-text : (value : BareItem) → is_true value ≡ true → parameter_value_text value ≡ some []
+true-text (BareItem.Boolean true) _ = refl
+true-text (BareItem.Boolean false) wrong = absurd (cc only wrong)
+true-text (BareItem.Integer _) wrong = absurd (cc only wrong)
+true-text (BareItem.Decimal _) wrong = absurd (cc only wrong)
+true-text (BareItem.String _) wrong = absurd (cc only wrong)
+true-text (BareItem.Token _) wrong = absurd (cc only wrong)
+true-text (BareItem.ByteSequence _) wrong = absurd (cc only wrong)
+true-text (BareItem.Date _) wrong = absurd (cc only wrong)
+true-text (BareItem.DisplayString _) wrong = absurd (cc only wrong)
+
+pub other-text : (value : BareItem)
+    → is_true value ≡ false
+    → parameter_value_text value ≡ joined (some [ 61 ]) (bare_item_text value)
+other-text (BareItem.Boolean true) wrong = absurd (cc only wrong)
+other-text (BareItem.Boolean false) _ = refl
+other-text (BareItem.Integer _) _ = refl
+other-text (BareItem.Decimal _) _ = refl
+other-text (BareItem.String _) _ = refl
+other-text (BareItem.Token _) _ = refl
+other-text (BareItem.ByteSequence _) _ = refl
+other-text (BareItem.Date _) _ = refl
+other-text (BareItem.DisplayString _) _ = refl
+
+pub true-member : (it : Item)
+    → is_true it.bare_item ≡ true
+    → member_value_text (ListEntry.Item it) ≡ parameters_text it.params
+true-member record { bare_item = value; params = params } is = go value is
+  where
+    go : (value : BareItem)
+        → is_true value ≡ true
+        → member_value_text (ListEntry.Item (record { bare_item = value; params = params }))
+          ≡ parameters_text params
+    go (BareItem.Boolean true) _ = refl
+    go (BareItem.Boolean false) wrong = absurd (cc only wrong)
+    go (BareItem.Integer _) wrong = absurd (cc only wrong)
+    go (BareItem.Decimal _) wrong = absurd (cc only wrong)
+    go (BareItem.String _) wrong = absurd (cc only wrong)
+    go (BareItem.Token _) wrong = absurd (cc only wrong)
+    go (BareItem.ByteSequence _) wrong = absurd (cc only wrong)
+    go (BareItem.Date _) wrong = absurd (cc only wrong)
+    go (BareItem.DisplayString _) wrong = absurd (cc only wrong)
+
+pub other-member : (it : Item)
+    → is_true it.bare_item ≡ false
+    → member_value_text (ListEntry.Item it) ≡ joined (some [ 61 ]) (item_text it)
+other-member record { bare_item = value; params = params } is = go value is
+  where
+    go : (value : BareItem)
+        → is_true value ≡ false
+        → member_value_text (ListEntry.Item (record { bare_item = value; params = params }))
+          ≡ joined (some [ 61 ]) (item_text (record { bare_item = value; params = params }))
+    go (BareItem.Boolean true) wrong = absurd (cc only wrong)
+    go (BareItem.Boolean false) _ = refl
+    go (BareItem.Integer _) _ = refl
+    go (BareItem.Decimal _) _ = refl
+    go (BareItem.String _) _ = refl
+    go (BareItem.Token _) _ = refl
+    go (BareItem.ByteSequence _) _ = refl
+    go (BareItem.Date _) _ = refl
+    go (BareItem.DisplayString _) _ = refl

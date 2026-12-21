@@ -1,0 +1,338 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the loop for numbers gives, in terms of the runs of digits before and after the point.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use value_after
+from Rattle.sfv.specs.Characters use is_digit
+from Rattle.sfv.specs.Common use
+    Parsed, all, and_then, behind, front, is_empty, starts, without_first
+from Rattle.sfv.specs.Laws.Runs use behind-starts, front-all, front-behind
+from Rattle.sfv.specs.Parsing use
+    after_point, is_no_point, number_loop, number_value, thousandths, unsigned_number
+from Rattle.sfv.types use BareItem
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- A run of digits goes to the number, or it is too long.
+
+pub digits-in : (is_decimal : Bool) (run rest number : List ℕ)
+    → all is_digit run ≡ true
+    → length number + length run ≤ cond is_decimal 16 15
+    → number_loop is_decimal (run ++ rest) number ≡ number_loop is_decimal rest (number ++ run)
+digits-in is_decimal [] rest number _ _ = ap (number_loop is_decimal rest) (sym (append-nil number))
+digits-in is_decimal (c ∷ run) rest number digits fits =
+    let here : is_digit c ≡ true = grind only digits in
+    let later : all is_digit run ≡ true = grind only digits in
+    let short : ltb (cond is_decimal 16 15) (length (number ++ [ c ])) ≡ false =
+      grind only (fits, length-append number [ c ]) in
+    rw (here, short)
+      (digits-in is_decimal run rest (number ++ [ c ]) later
+          (omega only (fits, length-append number [ c ]))
+        ∙ ap (number_loop is_decimal rest) (append_assoc number [ c ] run))
+
+pub digits-over : (is_decimal : Bool) (run rest number : List ℕ)
+    → all is_digit run ≡ true
+    → length number ≤ cond is_decimal 16 15
+    → cond is_decimal 16 15 < length number + length run
+    → number_loop is_decimal (run ++ rest) number ≡ none
+digits-over _ [] _ _ _ fits over = absurd (omega only (fits, over))
+digits-over is_decimal (c ∷ run) rest number digits fits over =
+    let here : is_digit c ≡ true = grind only digits in
+    let later : all is_digit run ≡ true = grind only digits in
+    let cases : (length number + 1 ≤ cond is_decimal 16 15)
+        ⊎ (cond is_decimal 16 15 < length number + 1) =
+      omega in
+    elim cases [
+      | inl short ↦
+          let short' : ltb (cond is_decimal 16 15) (length (number ++ [ c ])) ≡ false =
+            grind only (short, length-append number [ c ]) in
+          rw (here, short')
+            (digits-over is_decimal run rest (number ++ [ c ]) later
+              (omega only (short, length-append number [ c ]))
+              (omega only (over, length-append number [ c ])))
+      | inr long ↦
+          let long' : ltb (cond is_decimal 16 15) (length (number ++ [ c ])) ≡ true =
+            grind only (long, length-append number [ c ]) in
+          rw (here, long') refl
+    ]
+
+-- ---- What comes after a run
+
+pub after-whole : (rest number : List ℕ)
+    → starts is_digit rest ≡ false
+    → number_loop false rest number
+      ≡ cond
+          (starts (eqb 46) rest)
+          (cond
+            (ltb 12 (length number))
+            none
+            (number_loop true (without_first rest) (number ++ [ 46 ])))
+          (some ((false, number), rest))
+after-whole [] _ _ = refl
+after-whole (c ∷ rest) number stops = flip (rw stops refl)
+  where
+    flip :
+        cond
+            (is_digit c)
+            (cond
+              (ltb 15 (length (number ++ [ c ])))
+              none
+              (number_loop false rest (number ++ [ c ])))
+            (cond
+              (eqb c 46)
+              (cond (ltb 12 (length number)) none (number_loop true rest (number ++ [ 46 ])))
+              (some ((false, number), c ∷ rest)))
+          ≡ cond
+              (eqb c 46)
+              (cond (ltb 12 (length number)) none (number_loop true rest (number ++ [ 46 ])))
+              (some ((false, number), c ∷ rest))
+        → number_loop false (c ∷ rest) number
+          ≡ cond
+              (eqb 46 c)
+              (cond (ltb 12 (length number)) none (number_loop true rest (number ++ [ 46 ])))
+              (some ((false, number), c ∷ rest))
+    flip it =
+        it
+        ∙ ap
+            (λ b.
+              cond b (cond (ltb 12 (length number)) none (number_loop true rest (number ++ [ 46 ])))
+                (some ((false, number), c ∷ rest)))
+            let same : eqb c 46 ≡ eqb 46 c = grind in same
+
+pub after-part : (rest number : List ℕ)
+    → starts is_digit rest ≡ false
+    → number_loop true rest number ≡ some ((true, number), rest)
+after-part [] _ _ = refl
+after-part (c ∷ rest) number stops = rw stops refl
+
+-- ---- The value
+
+pub value-append : (earlier : ℕ) (xs ys : List ℕ)
+    → value_after earlier (xs ++ ys) ≡ value_after (value_after earlier xs) ys
+value-append _ [] _ = refl
+value-append earlier (x ∷ xs) ys = value-append (earlier * 10 + (x - 48)) xs ys
+
+digit-no-point : (c : ℕ) → is_digit c ≡ true → is_no_point c ≡ true
+digit-no-point c digit = grind only digit
+
+before-point : (whole part : List ℕ)
+    → all is_digit whole ≡ true
+    → (front is_no_point (whole ++ 46 ∷ part) ≡ whole) × (after_point (whole ++ 46 ∷ part) ≡ part)
+before-point [] _ _ = (refl, refl)
+before-point (c ∷ whole) part digits =
+    let here : is_no_point c ≡ true = digit-no-point c (grind only digits) in
+    let later = before-point whole part (grind only digits) in
+    (rw here (ap (λ it. c ∷ it) later.0), rw here later.1)
+
+-- The value of one, two or three digits after the point, in thousandths
+pub part_value : List ℕ → ℕ
+part_value part = value_after 0 part * 10 ^ (3 - length part)
+
+pub part_value-is : (part : List ℕ) → part_value part ≡ value_after 0 part * 10 ^ (3 - length part)
+unfolding part_value
+part_value-is _ = refl
+
+filled : (part : List ℕ)
+    → length part ≤ 3
+    → value_after 0 (take 3 (part ++ [ 48, 48, 48 ])) ≡ part_value part
+unfolding part_value
+filled [] _ = refl
+filled [ _ ] _ = omega
+filled [ _, _ ] _ = omega
+filled [ _, _, _ ] _ = omega
+filled (_ ∷ _ ∷ _ ∷ _ ∷ _) few = absurd (omega only few)
+
+pub decimal-value : (sign : ℤ) (whole part : List ℕ)
+    → all is_digit whole ≡ true
+    → number_value sign (true, whole ++ 46 ∷ part)
+      ≡ cond (eqb (length part) 0 || ltb 3 (length part)) none (
+          some (BareItem.Decimal
+            (record { thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value part) })))
+decimal-value sign whole part digits =
+    let parts = before-point whole part digits in
+    let same : number_value sign (true, whole ++ 46 ∷ part)
+        ≡ cond (is_empty part) none (
+            cond (ltb 3 (length part)) none (
+              some (BareItem.Decimal (record {
+                thousandths =
+                    sign
+                    *ℤ pos (
+                        value_after 0 whole * 1000
+                        + value_after 0 (take 3 (part ++ [ 48, 48, 48 ])));
+              })))) =
+      λ j. cond (is_empty (parts.1 j)) none (
+        cond (ltb 3 (length (parts.1 j))) none (
+          some (BareItem.Decimal (record {
+            thousandths =
+                sign
+                *ℤ pos (
+                    value_after 0 (parts.0 j) * 1000
+                    + value_after 0 (take 3 (parts.1 j ++ [ 48, 48, 48 ])));
+          })))) in
+    same ∙ by_length part
+  where
+    make : ℕ → Option BareItem
+    make n = some (BareItem.Decimal
+          (record { thousandths = sign *ℤ pos (value_after 0 whole * 1000 + n) }))
+
+    by_length : (part : List ℕ)
+        → cond (is_empty part) none (
+            cond
+              (ltb 3 (length part))
+              none
+              (make (value_after 0 (take 3 (part ++ [ 48, 48, 48 ])))))
+          ≡ cond (eqb (length part) 0 || ltb 3 (length part)) none (make (part_value part))
+    by_length [] = refl
+    by_length (c ∷ part) =
+        let cases : (length (c ∷ part) ≤ 3) ⊎ (3 < length (c ∷ part)) = omega in
+        elim cases [
+          | inl few ↦
+              ap (λ n. cond (ltb 3 (length (c ∷ part))) none (make n)) (filled (c ∷ part) few)
+              ∙ ap (λ b. cond (b || ltb 3 (length (c ∷ part))) none (make (part_value (c ∷ part))))
+                  (sym (not-zero (c ∷ part) omega))
+          | inr many ↦
+              let is : ltb 3 (length (c ∷ part)) ≡ true = grind only many in
+              let zero_not = not-zero (c ∷ part) omega in rw (is, zero_not) refl
+        ]
+      where
+        not-zero : (part : List ℕ) → 1 ≤ length part → eqb (length part) 0 ≡ false
+        not-zero part some_are = grind only some_are
+
+-- ---- A number without its sign, by its runs of digits
+
+finish : (sign : ℤ) → Parsed (Bool × List ℕ) → Parsed BareItem
+finish sign step = and_then step λ it. and_then (number_value sign it.0) λ value. some (value, it.1)
+
+decimal_of : (sign : ℤ) (whole part after : List ℕ) → Parsed BareItem
+decimal_of sign whole part after = cond (eqb (length part) 0 || ltb 3 (length part)) none (
+    some
+      (BareItem.Decimal
+          (record { thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value part) }),
+        after))
+
+part-by-runs : (sign : ℤ) (whole part after : List ℕ)
+    → all is_digit whole ≡ true
+    → all is_digit part ≡ true
+    → starts is_digit after ≡ false
+    → length whole ≤ 12
+    → finish sign (number_loop true (part ++ after) (whole ++ [ 46 ]))
+      ≡ decimal_of sign whole part after
+unfolding finish decimal_of
+part-by-runs sign whole part after digits digits' stops few =
+    let long : length (whole ++ [ 46 ]) ≡ length whole + 1 = length-append whole [ 46 ] in
+    let cases : (length whole + 1 + length part ≤ 16) ⊎ (16 < length whole + 1 + length part) =
+      omega in
+    elim cases [
+      | inl fits ↦
+          let loop : number_loop true (part ++ after) (whole ++ [ 46 ])
+              ≡ some ((true, whole ++ 46 ∷ part), after) =
+            digits-in true part after (whole ++ [ 46 ]) digits' (omega only (fits, long))
+            ∙ after-part after ((whole ++ [ 46 ]) ++ part) stops
+            ∙ ap (λ it. some ((true, it), after)) (append_assoc whole [ 46 ] part) in
+          ap (finish sign) loop
+          ∙ ap (λ it. and_then it λ value. some (value, after))
+              (decimal-value sign whole part digits)
+          ∙ into (eqb (length part) 0 || ltb 3 (length part))
+      | inr over ↦
+          let loop : number_loop true (part ++ after) (whole ++ [ 46 ]) ≡ none =
+            digits-over true part after (whole ++ [ 46 ]) digits' (omega only (few, long))
+              (omega only (over, long)) in
+          let many : ltb 3 (length part) ≡ true = grind only (over, few) in
+          let some_are : eqb (length part) 0 ≡ false = grind only (over, few) in
+          ap (finish sign) loop ∙ sym (rw (some_are, many) refl)
+    ]
+  where
+    make : BareItem
+    make =
+        BareItem.Decimal
+          (record { thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value part) })
+
+    into : (test : Bool)
+        → and_then {B = BareItem × List ℕ}
+            (cond test none (some make))
+            (λ value. some (value, after))
+          ≡ cond test none (some (make, after))
+    into true = refl
+    into false = refl
+
+pub unsigned-by-runs : (sign : ℤ) (whole rest : List ℕ)
+    → all is_digit whole ≡ true
+    → starts is_digit rest ≡ false
+    → unsigned_number sign (whole ++ rest)
+      ≡ cond (eqb (length whole) 0 || ltb 15 (length whole)) none (
+          cond
+            (starts (eqb 46) rest)
+            (cond
+              (ltb 12 (length whole))
+              none
+              let part = front is_digit (without_first rest) in
+                cond (eqb (length part) 0 || ltb 3 (length part)) none (
+                  some
+                    (BareItem.Decimal (record {
+                      thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value part);
+                    }),
+                      behind is_digit (without_first rest))))
+            (some (BareItem.Integer (sign *ℤ pos (value_after 0 whole)), rest)))
+unfolding finish decimal_of
+unsigned-by-runs sign [] rest _ stops = rw stops refl
+unsigned-by-runs sign (c ∷ more) rest digits stops =
+    ap (λ b. cond b (finish sign (number_loop false (c ∷ more ++ rest) [])) none)
+      (let it : is_digit c ≡ true = grind only digits in it)
+    ∙ elim cases [
+      | inl few ↦
+          let small : ltb 15 (length whole) ≡ false = grind only few in
+          ap (finish sign)
+            (digits-in false whole rest [] digits (omega only few) ∙ after-whole rest whole stops)
+          ∙ by_test (starts (eqb 46) rest) (ltb 12 (length whole)) refl
+          ∙ sym
+              (ap (λ b. cond b none known) (ap (λ b. b || ltb 15 (length whole)) some_are ∙ small))
+      | inr many ↦
+          let large : ltb 15 (length whole) ≡ true = grind only many in
+          ap (finish sign) (digits-over false whole rest [] digits omega (omega only many))
+          ∙ sym
+              (ap (λ b. cond b none known) (ap (λ b. b || ltb 15 (length whole)) some_are ∙ large))
+    ]
+  where
+    whole : List ℕ
+    whole = c ∷ more
+
+    cases : (length whole ≤ 15) ⊎ (15 < length whole)
+    cases = omega
+
+    some_are : eqb (length whole) 0 ≡ false
+    some_are = grind
+
+    next : List ℕ
+    next = without_first rest
+
+    known : Parsed BareItem
+    known =
+        cond (starts (eqb 46) rest)
+          (cond (ltb 12 (length whole)) none
+            (decimal_of sign whole (front is_digit next) (behind is_digit next)))
+          (some (BareItem.Integer (sign *ℤ pos (value_after 0 whole)), rest))
+
+    by_test : (point long : Bool)
+        → ltb 12 (length whole) ≡ long
+        → finish sign (
+            cond point
+              (cond long none (number_loop true next (whole ++ [ 46 ])))
+              (some ((false, whole), rest)))
+          ≡ cond point
+              (cond long none (decimal_of sign whole (front is_digit next) (behind is_digit next)))
+              (some (BareItem.Integer (sign *ℤ pos (value_after 0 whole)), rest))
+    by_test false _ _ = refl
+    by_test true true _ = refl
+    by_test true false short =
+        ap (λ it. finish sign (number_loop true it (whole ++ [ 46 ])))
+          (sym (front-behind is_digit next))
+        ∙ part-by-runs sign whole (front is_digit next) (behind is_digit next) digits
+            (front-all is_digit next) (behind-starts is_digit next) (grind only short)

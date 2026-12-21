@@ -1,0 +1,300 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Base64, a group at a time.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.sfv.crate.proofs.Cuts use no_first
+from Rattle.sfv.specs.Base64 use
+    decode, decode_groups, encode, last_group, one_byte, padding, symbol, three_bytes, two_bytes,
+    value, value_or_255
+from Rattle.sfv.specs.Common use Adds, and_then
+from native.Bool use eqb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One symbol
+
+pub known-value : (c v : ℕ) → value_or_255 (value c) v → ¬ (v ≡ 255) → value c ≡ some v
+known-value c v = go (value c)
+  where
+    go : (step : Option ℕ) → value_or_255 step v → ¬ (v ≡ 255) → step ≡ some v
+    go none is is_not = absurd (is_not is)
+    go (some _) is _ = ap some (sym is.0)
+
+pub no-value : (c v : ℕ) → value_or_255 (value c) v → v ≡ 255 → value c ≡ none
+no-value c v = go (value c)
+  where
+    go : (step : Option ℕ) → value_or_255 step v → v ≡ 255 → step ≡ none
+    go none _ _ = refl
+    go (some _) is wrong = absurd (omega only (is.0, is.1, wrong))
+
+-- ---- A group of four
+
+abbrev pub Fails : (a b c d : ℕ) → Type 0
+Fails a b c d = (value a ≡ none) ⊎ (value b ≡ none) ⊎ (value c ≡ none) ⊎ (value d ≡ none)
+
+stops : {A B : Type 0} (step : Option A) (next : A → Option B)
+    → ((a : A) → next a ≡ none)
+    → and_then step next ≡ none
+stops none _ _ = refl
+stops (some a) _ fails = fails a
+
+here :
+    {A B : Type 0} (step : Option A) (next : A → Option B) → step ≡ none → and_then step next ≡ none
+here _ next is = ap (λ it. and_then it next) is
+
+pub three-fail : (a b c d : ℕ) → Fails a b c d → three_bytes a b c d ≡ none
+three-fail a b c d (inl is) = here (value a) _ is
+three-fail a b c d (inr (inl is)) = stops (value a) _ λ _. here (value b) _ is
+three-fail a b c d (inr (inr (inl is))) =
+    stops (value a) _ λ _. stops (value b) _ λ _. here (value c) _ is
+three-fail a b c d (inr (inr (inr is))) =
+    stops (value a) _ λ _. stops (value b) _ λ _. stops (value c) _ λ _. here (value d) _ is
+
+pub three-are : (a b c d v w x y : ℕ)
+    → value a ≡ some v
+    → value b ≡ some w
+    → value c ≡ some x
+    → value d ≡ some y
+    → three_bytes a b c d ≡ some [ v * 4 + w / 16, w % 16 * 16 + x / 4, x % 4 * 64 + y ]
+three-are a b c d v w x y at-a at-b at-c at-d =
+    ap
+      (λ it. and_then it λ a. and_then (value b) λ b.
+        and_then (value c)
+          λ c. and_then (value d) λ d. some [ a * 4 + b / 16, b % 16 * 16 + c / 4, c % 4 * 64 + d ])
+      at-a
+    ∙ ap
+        (λ it. and_then it λ b.
+          and_then (value c) λ c.
+            and_then (value d) λ d. some [ v * 4 + b / 16, b % 16 * 16 + c / 4, c % 4 * 64 + d ])
+        at-b
+    ∙ ap
+        (λ it.
+          and_then it λ c.
+            and_then (value d) λ d. some [ v * 4 + w / 16, w % 16 * 16 + c / 4, c % 4 * 64 + d ])
+        at-c
+    ∙ ap (λ it. and_then it λ d. some [ v * 4 + w / 16, w % 16 * 16 + x / 4, x % 4 * 64 + d ]) at-d
+
+-- ---- The last group, by its padding
+
+not-61 : (c : ℕ) → ¬ (c ≡ 61) → eqb c 61 ≡ false
+not-61 c is_not = grind only is_not
+
+pub last-one : (a b c d : ℕ) → c ≡ 61 → d ≡ 61 → last_group a b c d ≡ one_byte a b
+last-one a b c d c-is d-is = λ j. last_group a b (c-is j) (d-is j)
+
+pub last-two : (a b c d : ℕ) → ¬ (c ≡ 61) → d ≡ 61 → last_group a b c d ≡ two_bytes a b c
+last-two a b c d c-not d-is =
+    ap (last_group a b c) d-is ∙ ap (λ t. cond t (one_byte a b) (two_bytes a b c)) (not-61 c c-not)
+
+pub last-three : (a b c d : ℕ) → ¬ (d ≡ 61) → last_group a b c d ≡ three_bytes a b c d
+last-three a b c d d-not =
+    ap (λ t. cond t (cond (eqb c 61) (one_byte a b) (two_bytes a b c)) (three_bytes a b c d))
+      (not-61 d d-not)
+
+pub last-fail-first :
+    (a b c d : ℕ) → (value a ≡ none) ⊎ (value b ≡ none) → last_group a b c d ≡ none
+last-fail-first a b c d which = go (eqb d 61) (eqb c 61)
+  where
+    one : {B : Type 0} (next : ℕ → ℕ → Option B)
+        → and_then (value a) (λ v. and_then (value b) (next v)) ≡ none
+    one next = elim which [
+      | inl is ↦ here (value a) _ is
+      | inr is ↦ stops (value a) _ λ v. here (value b) (next v) is
+    ]
+
+    go : (d-pads c-pads : Bool)
+        → cond d-pads (cond c-pads (one_byte a b) (two_bytes a b c)) (three_bytes a b c d) ≡ none
+    go true true = one _
+    go true false = one _
+    go false _ = one _
+
+pub one-is :
+    (a b v w : ℕ) → value a ≡ some v → value b ≡ some w → one_byte a b ≡ some [ v * 4 + w / 16 ]
+one-is a b v w at-a at-b =
+    ap (λ it. and_then it λ a. and_then (value b) λ b. some [ a * 4 + b / 16 ]) at-a
+    ∙ ap (λ it. and_then it λ b. some [ v * 4 + b / 16 ]) at-b
+
+pub two-is : (a b c v w x : ℕ)
+    → value a ≡ some v
+    → value b ≡ some w
+    → value c ≡ some x
+    → two_bytes a b c ≡ some [ v * 4 + w / 16, w % 16 * 16 + x / 4 ]
+two-is a b c v w x at-a at-b at-c =
+    ap
+      (λ it. and_then it λ a.
+        and_then (value b)
+          λ b. and_then (value c) λ c. some [ a * 4 + b / 16, b % 16 * 16 + c / 4 ])
+      at-a
+    ∙ ap
+        (λ it.
+          and_then it λ b. and_then (value c) λ c. some [ v * 4 + b / 16, b % 16 * 16 + c / 4 ])
+        at-b
+    ∙ ap (λ it. and_then it λ c. some [ v * 4 + w / 16, w % 16 * 16 + c / 4 ]) at-c
+
+pub two-fail : (a b c : ℕ) → value c ≡ none → two_bytes a b c ≡ none
+two-fail a b c is = stops (value a) _ λ _. stops (value b) _ λ _. here (value c) _ is
+
+pub adds-same : (step other : Option (List ℕ)) (old new : List ℕ) (done : Bool)
+    → step ≡ other
+    → Adds other old new done
+    → Adds step old new done
+adds-same _ _ old new done is = subst (λ it. Adds it old new done) (sym is)
+
+-- ---- All groups
+
+pad-again : (n : ℕ) → padding (suc (suc (suc (suc n)))) ≡ padding n
+pad-again n =
+    ap (λ r. cond (eqb r 1) [ 61, 61, 61 ] (cond (eqb r 2) [ 61, 61 ] (cond (eqb r 3) [ 61 ] [])))
+      let same : suc (suc (suc (suc n))) % 4 ≡ n % 4 = omega in same
+
+groups-first : (a b c d : ℕ) (rest : List ℕ)
+    → 1 ≤ length rest
+    → decode_groups (a ∷ b ∷ c ∷ d ∷ rest)
+      ≡ and_then
+          (three_bytes a b c d)
+          λ bytes. and_then (decode_groups rest) λ more. some (bytes ++ more)
+groups-first _ _ _ _ [] none_are = absurd (omega only none_are)
+groups-first _ _ _ _ (_ ∷ _) _ = refl
+
+pub decode-first : (a b c d : ℕ) (rest : List ℕ)
+    → 1 ≤ length rest
+    → decode (a ∷ b ∷ c ∷ d ∷ rest)
+      ≡ and_then (three_bytes a b c d) λ bytes. and_then (decode rest) λ more. some (bytes ++ more)
+decode-first a b c d [] none_are = absurd (omega only none_are)
+decode-first a b c d (e ∷ rest) _ =
+    ap (λ it. decode_groups (a ∷ b ∷ c ∷ d ∷ e ∷ rest ++ it)) (pad-again (length (e ∷ rest)))
+    ∙ groups-first a b c d ((e ∷ rest) ++ padding (length (e ∷ rest))) omega
+
+pub Goes : (content rest bytes : List ℕ) → Type 0
+Goes content rest bytes = decode content ≡ and_then (decode rest) λ more. some (bytes ++ more)
+
+pub goes-start : (content bytes : List ℕ) → bytes ≡ [] → Goes content content bytes
+unfolding Goes
+goes-start content bytes is =
+    go (decode content) ∙ λ j. and_then (decode content) λ more. some (sym is j ++ more)
+  where
+    go : (step : Option (List ℕ)) → step ≡ and_then step λ more. some more
+    go none = refl
+    go (some _) = refl
+
+mod _ (content rest bytes : List ℕ) (goes : Goes content rest bytes) where
+  pub goes-none : decode rest ≡ none → decode content ≡ none
+  unfolding Goes
+  goes-none is = goes ∙ ap (λ it. and_then it λ more. some (bytes ++ more)) is
+
+  pub goes-end : length rest ≡ 0 → decode content ≡ some bytes
+  unfolding Goes
+  goes-end is =
+      goes
+      ∙ ap (λ it. and_then (decode it) λ more. some (bytes ++ more)) (no_first rest is)
+      ∙ ap some (append-nil bytes)
+
+  pub goes-last : (step : Option (List ℕ)) (new : List ℕ) (done : Bool)
+      → decode rest ≡ step
+      → Adds step bytes new done
+      → decode content ≡ cond done (some new) none
+  unfolding Goes
+  goes-last none new done is failed = goes-none is ∙ ap (λ b. cond b (some new) none) (sym failed)
+  goes-last (some more) new done is adds =
+      goes
+      ∙ ap (λ it. and_then it λ more. some (bytes ++ more)) is
+      ∙ ap some (sym adds.1)
+      ∙ ap (λ b. cond b (some new) none) (sym adds.0)
+
+  pub goes-on : (a b c d : ℕ) (group next new : List ℕ)
+      → rest ≡ a ∷ b ∷ c ∷ d ∷ next
+      → 1 ≤ length next
+      → three_bytes a b c d ≡ some group
+      → new ≡ bytes ++ group
+      → Goes content next new
+  unfolding Goes
+  goes-on a b c d group next new rest-is more-are group-is new-is =
+      goes
+      ∙ ap (λ it. and_then it λ more. some (bytes ++ more))
+          (ap decode rest-is
+            ∙ decode-first a b c d next more-are
+            ∙ ap (λ it. and_then it λ bytes. and_then (decode next) λ more. some (bytes ++ more))
+                group-is)
+      ∙ onward (decode next)
+      ∙ ap (λ start. and_then (decode next) λ more. some (start ++ more)) (sym new-is)
+    where
+      onward : (step : Option (List ℕ))
+          → and_then (and_then step λ more. some (group ++ more)) (λ more. some (bytes ++ more))
+            ≡ and_then step λ more. some ((bytes ++ group) ++ more)
+      onward none = refl
+      onward (some more) = ap some (sym (append_assoc bytes group more))
+
+pub decode-stops : (a b c d : ℕ) (rest next : List ℕ)
+    → rest ≡ a ∷ b ∷ c ∷ d ∷ next
+    → 1 ≤ length next
+    → Fails a b c d
+    → decode rest ≡ none
+decode-stops a b c d rest next rest-is more fails =
+    ap decode rest-is
+    ∙ decode-first a b c d next more
+    ∙ here (three_bytes a b c d) _ (three-fail a b c d fails)
+
+-- What is left at the end, with `=` for what is missing
+pub filled : (rest : List ℕ) (i : ℕ) → ℕ
+filled [] _ = 61
+filled (c ∷ _) zero = c
+filled (_ ∷ rest) (suc i) = filled rest i
+
+pub filled-in : (rest : List ℕ) (i c : ℕ) → get_elem? rest i ≡ some c → c ≡ filled rest i
+unfolding filled
+filled-in [] _ _ is = absurd (cc only is)
+filled-in (_ ∷ _) zero _ is = sym (cc only is)
+filled-in (_ ∷ rest) (suc i) c is = filled-in rest i c is
+
+pub filled-out : (rest : List ℕ) (i : ℕ) → length rest ≤ i → 61 ≡ filled rest i
+unfolding filled
+filled-out [] _ _ = refl
+filled-out (_ ∷ _) zero short = absurd (omega only short)
+filled-out (_ ∷ rest) (suc i) short = filled-out rest i (omega only short)
+
+pub decode-last : (rest : List ℕ)
+    → 1 ≤ length rest
+    → length rest ≤ 4
+    → decode rest ≡ last_group (filled rest 0) (filled rest 1) (filled rest 2) (filled rest 3)
+unfolding filled
+decode-last [] some_are _ = absurd (omega only some_are)
+decode-last [ _ ] _ _ = refl
+decode-last [ _, _ ] _ _ = refl
+decode-last [ _, _, _ ] _ _ = refl
+decode-last [ _, _, _, _ ] _ _ = refl
+decode-last (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) _ few = absurd (omega only few)
+
+-- ---- Writing
+
+pub encode-three : (output old new rest next text : List ℕ) (x y z : ℕ)
+    → rest ≡ x ∷ y ∷ z ∷ next
+    → new ≡ old ++ text
+    → text ≡ [ symbol (x / 4), symbol (x % 4 * 16 + y / 16), symbol (y % 16 * 4 + z / 64),
+        symbol (z % 64) ]
+    → output ≡ old ++ encode rest
+    → output ≡ new ++ encode next
+encode-three output old new rest next text x y z rest-is new-is text-is so-far =
+    so-far
+    ∙ ap (λ it. old ++ encode it) rest-is
+    ∙ sym (
+        append_assoc old [ symbol (x / 4), symbol (x % 4 * 16 + y / 16),
+            symbol (y % 16 * 4 + z / 64), symbol (z % 64) ]
+          (encode next))
+    ∙ ap (λ it. (old ++ it) ++ encode next) (sym text-is)
+    ∙ ap (λ it. it ++ encode next) (sym new-is)
+
+-- The last group
+pub encode-last : (output old new rest last text : List ℕ)
+    → rest ≡ last
+    → new ≡ old ++ text
+    → text ≡ encode last
+    → output ≡ old ++ encode rest
+    → new ≡ output
+encode-last output old new rest last text rest-is new-is text-is so-far =
+    new-is ∙ ap (λ it. old ++ it) (text-is ∙ ap encode (sym rest-is)) ∙ sym so-far

@@ -1,0 +1,232 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Decimal use value_after
+from Rattle.core.specs.Traits.Cmp use text_cmp
+use Rattle.sfv.crate.given {𝓁} as asked_for
+from Rattle.sfv.crate.proofs.Cuts use Counts
+from Rattle.sfv.crate.proofs.Groups use Goes
+from Rattle.sfv.specs use
+    Any, ArePlaces, all, display_loop, encode, entry_text, escaped, front, is_ascii, is_digit,
+    is_key, is_no_colon, is_ows, is_plain, is_printable, is_sp, is_token, is_unescaped, item_text,
+    lookup, member_text, percent_encoded, place_from, put, string_loop, without_first
+from Rattle.sfv.specs.Laws.Adding use after, members
+from Rattle.sfv.specs.Laws.Loops use dictionary_from, items_from, list_from, parameters_from
+from Rattle.sfv.specs.Serializing use parameters_text
+from Rattle.std.contracts use
+    collections-btree_map-BTreeMap-kept_invariants-Hidden,
+    collections-btree_map-BTreeMap-read-Hidden, string-String-read-Hidden
+use Rattle.std.specs.Collections.BTree as btree
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- ---- Runs of characters: those that were counted, and those that are left
+
+abbrev pub characters-key_len : asked_for.characters-key_len-given
+characters-key_len = record {
+  loop-i = λ now. Counts is_key now.text.now now.i;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub characters-token_len : asked_for.characters-token_len-given
+characters-token_len = record {
+  loop-i = λ now. Counts is_token now.text.now now.i;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub characters-plain_len : asked_for.characters-plain_len-given
+characters-plain_len = record {
+  loop-i = λ now. Counts is_plain now.text.now now.i;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub characters-unescaped_len : asked_for.characters-unescaped_len-given
+characters-unescaped_len = record {
+  loop-i = λ now. Counts is_unescaped now.text.now now.i;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub characters-content_len : asked_for.characters-content_len-given
+characters-content_len = record {
+  loop-i = λ now. Counts is_no_colon now.text.now now.i;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub characters-sp_len : asked_for.characters-sp_len-given
+characters-sp_len = record {
+  loop-i = λ now. Counts is_sp now.text.now now.i;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub characters-ows_len : asked_for.characters-ows_len-given
+characters-ows_len = record {
+  loop-i = λ now. Counts is_ows now.text.now now.i;
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+-- ---- Ordered maps
+
+abbrev pub map-get : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ (generics : _)
+    → asked_for.map-get-given generics
+map-get generics = record {
+  loop-i =
+      λ now. lookup now.key.now now.entries.now ≡ lookup now.key.now (drop now.i now.entries.now);
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub map-insert : ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄ (generics : _)
+    → asked_for.map-insert-given generics
+map-insert generics = record {
+  loop-i = λ now.
+      put now.key now.value now.entries.old
+      ≡ take now.i now.entries.old ++ put now.key now.value (drop now.i now.entries.old);
+  loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub map-find_places :
+    ⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄
+    ⦃the-collections-btree_map-BTreeMap-read : collections-btree_map-BTreeMap-read-Hidden {𝓁}⦄
+    ⦃the-collections-btree_map-BTreeMap-kept_invariants : collections-btree_map-BTreeMap-kept_invariants-Hidden
+      {𝓁}⦄
+    (generics : _)
+    → asked_for.map-find_places-given generics
+map-find_places generics = record {
+  loop-i = λ now.
+      (now.i ≤ length now.entries.now)
+      × ((key : List ℕ)
+          → btree.lookup (text_cmp key) now.places
+            ≡ place_from now.i key (drop now.i now.entries.now));
+  loop-i-measure = λ now. now.i;
+}
+
+-- ---- Reading
+
+abbrev pub numbers-digits : asked_for.numbers-digits-given
+numbers-digits = record {
+  loop-i = λ now.
+      Counts is_digit now.text.now now.i
+      × (now.i ≤ 16)
+      × (now.value ≡ value_after 0 (take now.i now.text.now))
+      × (now.value < 10 ^ now.i);
+  loop-i-measure = λ now. 16 - now.i;
+}
+
+abbrev pub texts-string : asked_for.texts-string-given
+texts-string = record {
+  parts = λ now.
+      (string_loop false now.text.now [] ≡ string_loop false now.rest.now now.output)
+      × (all is_ascii now.output ≡ true);
+  parts-measure = λ now. length now.rest;
+}
+
+abbrev pub texts-display_string : asked_for.texts-display_string-given
+texts-display_string = record {
+  parts = λ now.
+      display_loop Any (without_first now.text.now) [] ≡ display_loop Any now.rest.now now.output;
+  parts-measure = λ now. length now.rest;
+}
+
+abbrev pub base64-decode : asked_for.base64-decode-given
+base64-decode = record {
+  loop-rest = λ now. Goes now.content.now now.rest.now now.bytes;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub parse-parameters : asked_for.parse-parameters-given
+parse-parameters = record {
+  params = λ now.
+      (parameters_from now.text.now [] ≡ parameters_from now.rest.now now.params)
+      × ArePlaces now.params now.places;
+  params-measure = λ now. length now.rest;
+}
+
+abbrev pub parse-inner_list : asked_for.parse-inner_list-given
+parse-inner_list = record {
+  items = λ now. items_from now.text.now [] ≡ items_from now.rest.now now.items;
+  items-measure = λ now. length now.rest;
+}
+
+abbrev pub parse-list : asked_for.parse-list-given
+parse-list = record {
+  members = λ now. list_from now.text.now [] ≡ list_from now.rest.now now.members;
+  members-measure = λ now. length now.rest;
+}
+
+abbrev pub parse-dictionary : asked_for.parse-dictionary-given
+parse-dictionary = record {
+  members = λ now.
+      (dictionary_from now.text.now [] ≡ dictionary_from now.rest.now now.members)
+      × ArePlaces now.members now.places;
+  members-measure = λ now. length now.rest;
+}
+
+-- ---- Writing
+
+abbrev pub base64-encode : asked_for.base64-encode-given
+base64-encode = record {
+  loop-rest =
+      λ now. now.args.output.old ++ encode now.bytes.now ≡ now.output.old ++ encode now.rest.now;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub write-natural-size : asked_for.write-natural-size-type
+write-natural-size = λ value _. value
+
+abbrev pub write-string : asked_for.write-string-given
+write-string = record {
+  parts = λ now.
+      (now.args.output.old ++ 34 ∷ escaped now.value.now ≡ now.output.old ++ escaped now.rest.now)
+      × (all is_printable now.value.now ≡ all is_printable now.rest.now);
+  parts-measure = λ now. length now.rest;
+}
+
+abbrev pub write-display_string : asked_for.write-display_string-given
+write-display_string = record {
+  parts = λ now.
+      now.args.output.old ++ 37 ∷ 34 ∷ percent_encoded now.value.now
+      ≡ now.output.old ++ percent_encoded now.rest.now;
+  parts-measure = λ now. length now.rest;
+}
+
+abbrev pub write-parameters : asked_for.write-parameters-given
+write-parameters = record {
+  loop-i = λ now.
+      after now.args.output.old (parameters_text now.params.now)
+      ≡ after now.output.old (parameters_text (drop now.i now.params.now));
+  loop-i-measure = λ now. length now.params - now.i;
+}
+
+abbrev pub write-inner_list : asked_for.write-inner_list-given
+write-inner_list = record {
+  loop-i = λ now.
+      after (now.args.output.old ++ [ 40 ]) (members item_text [ 32 ] true now.items.now)
+      ≡ after now.output.old (members item_text [ 32 ] (eqb now.i 0) (drop now.i now.items.now));
+  loop-i-measure = λ now. length now.items - now.i;
+}
+
+abbrev pub write-list : asked_for.write-list-given
+write-list = record {
+  loop-i = λ now.
+      after now.args.output.old (members entry_text [ 44, 32 ] true now.members.now)
+      ≡ after now.output.old
+          (members entry_text [ 44, 32 ] (eqb now.i 0) (drop now.i now.members.now));
+  loop-i-measure = λ now. length now.members - now.i;
+}
+
+abbrev pub write-dictionary : asked_for.write-dictionary-given
+write-dictionary = record {
+  loop-i = λ now.
+      after now.args.output.old (members member_text [ 44, 32 ] true now.members.now)
+      ≡ after now.output.old
+          (members member_text [ 44, 32 ] (eqb now.i 0) (drop now.i now.members.now));
+  loop-i-measure = λ now. length now.members - now.i;
+}

@@ -1,0 +1,230 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- No key comes twice in a value that was parsed. So it reads back after it is serialized, by the laws of `RoundTrip`.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.sfv.specs.Characters use is_ascii
+from Rattle.sfv.specs.Common use Parsed, all, and_then, is_empty, passes, put, same_text, starts, without_first
+from Rattle.sfv.specs.Distinct use
+    Distinct, DistinctDictionary, DistinctEntry, DistinctItem, DistinctItems, DistinctList, DistinctValues
+from Rattle.sfv.specs.Laws.RoundTrip use dictionary-round-trip, insert-distinct, item-round-trip, list-round-trip
+from Rattle.sfv.specs.Parsing use
+    Dictionary, Parameters, after_member, bare_item, dictionary, dictionary_member, dictionary_value, in_item,
+    in_list, inner_list, inner_list_body, inner_list_end, item, item_or_inner_list, key, list, list_member, members_body,
+    parameter_value, parameters, parameters_body, parse, skip_sp
+from Rattle.sfv.specs.Serializing use dictionary_text, item_text, list_text
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What a success says of the steps
+
+came-from : {A B : Type 0} (step : Option A) (next : A → Option B) (b : B)
+    → and_then step next ≡ some b → (a : A) × (step ≡ some a) × (next a ≡ some b)
+came-from none _ _ is = absurd (cc only is)
+came-from (some a) _ _ is = (a, refl, is)
+
+either : {B : Type 0} (test : Bool) (one other : Option B) (b : B)
+    → cond test one other ≡ some b → (one ≡ some b) ⊎ (other ≡ some b)
+either true _ _ _ is = inl is
+either false _ _ _ is = inr is
+
+only-other : {B : Type 0} (test : Bool) (other : Option B) (b : B) → cond test none other ≡ some b → other ≡ some b
+only-other true _ _ is = absurd (cc only is)
+only-other false _ _ is = is
+
+only-one : {B : Type 0} (test : Bool) (one : Option B) (b : B) → cond test one none ≡ some b → one ≡ some b
+only-one true _ _ is = is
+only-one false _ _ is = absurd (cc only is)
+
+the-first : {A B : Type 0} (a other : A) (b rest : B) → ◌≡◌ {A = Option (A × B)} (some (a, b)) (some (other, rest))
+    → a ≡ other
+the-first a other b rest is = cc only is
+
+-- ---- Parameters and Items
+
+parameters-pass : (count : ℕ) (input : List ℕ) (acc params : Parameters) (rest : List ℕ)
+    → passes parameters_body count input acc ≡ some (params, rest) → Distinct acc → Distinct params
+parameters-pass zero _ _ _ _ is _ = absurd (cc only is)
+parameters-pass (suc count) input acc params rest is distinct =
+    elim (either (starts (eqb 59) input) _ (some (acc, input)) (params, rest) is) [
+      | inl more ↦
+        let one = came-from (key (skip_sp (without_first input))) _ (params, rest) more in
+        let two = came-from (parameter_value one.0.1) _ (params, rest) one.2 in
+          parameters-pass count two.0.1 (put one.0.0 two.0.0 acc) params rest two.2
+            (insert-distinct acc one.0.0 two.0.0 distinct)
+      | inr same ↦ subst Distinct (the-first acc params input rest same) distinct
+    ]
+
+parameters-distinct : (input : List ℕ) (params : Parameters) (rest : List ℕ)
+    → parameters input ≡ some (params, rest) → Distinct params
+parameters-distinct input params rest is = parameters-pass (suc (length input)) input [] params rest is tt
+
+item-distinct : (input : List ℕ) (it : Item) (rest : List ℕ) → item input ≡ some (it, rest) → DistinctItem it
+item-distinct input it rest is =
+    let one = came-from (bare_item input) _ (it, rest) is in
+    let two = came-from (parameters one.0.1) _ (it, rest) one.2 in
+      subst DistinctItem (the-first (record { bare_item = one.0.0; params = two.0.0 }) it two.0.1 rest two.2)
+        (parameters-distinct one.0.1 two.0.0 two.0.1 two.1)
+
+-- ---- Inner Lists
+
+items-last : (items : List Item) (it : Item) → DistinctItems items → DistinctItem it → DistinctItems (items ++ [ it ])
+items-last [] _ _ last = (last, tt)
+items-last (_ ∷ items) it (first, others) last = (first, items-last items it others last)
+
+DistinctInner : InnerList → Type 0
+DistinctInner it = DistinctItems it.items × Distinct it.params
+
+items-pass : (count : ℕ) (input : List ℕ) (acc : List Item) (it : InnerList) (rest : List ℕ)
+    → passes inner_list_body count input acc ≡ some (it, rest) → DistinctItems acc → DistinctInner it
+unfolding DistinctInner
+items-pass zero _ _ _ _ is _ = absurd (cc only is)
+items-pass (suc count) input acc it rest is distinct =
+    elim (either (starts (eqb 41) (skip_sp input)) (inner_list_end acc (without_first (skip_sp input))) _ (it, rest)
+        (only-other (is_empty input) _ (it, rest) is)) [
+      | inl end ↦
+        let one = came-from (parameters (without_first (skip_sp input))) _ (it, rest) end in
+          subst (λ it. DistinctItems it.items × Distinct it.params)
+            (the-first (record { items = acc; params = one.0.0 }) it one.0.1 rest one.2)
+            (distinct, parameters-distinct (without_first (skip_sp input)) one.0.0 one.0.1 one.1)
+      | inr more ↦
+        let one = came-from (item (skip_sp input)) _ (it, rest) more in
+          items-pass count one.0.1 (acc ++ [ one.0.0 ]) it rest
+            (only-one (starts (λ c. eqb c 32 || eqb c 41) one.0.1) _ (it, rest) one.2)
+            (items-last acc one.0.0 distinct (item-distinct (skip_sp input) one.0.0 one.0.1 one.1))
+    ]
+
+entry-distinct : (input : List ℕ) (entry : ListEntry) (rest : List ℕ)
+    → item_or_inner_list input ≡ some (entry, rest) → DistinctEntry entry
+unfolding DistinctInner
+entry-distinct input entry rest is =
+    elim (either (starts (eqb 40) input) _ _ (entry, rest) is) [
+      | inl inner ↦ from-inner (inner_list input) refl inner
+      | inr plain ↦ from-item (item input) refl plain
+    ]
+  where
+    from-inner : (step : Parsed InnerList) → inner_list input ≡ step
+        → in_list step ≡ some (entry, rest)
+        → DistinctEntry entry
+    from-inner none _ wrong = absurd (cc only wrong)
+    from-inner (some (it, after)) made same =
+        subst DistinctEntry (the-first (ListEntry.InnerList it) entry after rest same)
+          (items-pass (suc (length (without_first input))) (without_first input) [] it after
+            (only-one (starts (eqb 40) input) _ (it, after) made) tt)
+    from-item : (step : Parsed Item) → item input ≡ step
+        → in_item step ≡ some (entry, rest)
+        → DistinctEntry entry
+    from-item none _ wrong = absurd (cc only wrong)
+    from-item (some (it, after)) made same =
+        subst DistinctEntry (the-first (ListEntry.Item it) entry after rest same) (item-distinct input it after made)
+
+-- ---- Lists and Dictionaries
+
+-- What each member keeps is so at the end.
+members-pass : {S : Type 0} (member : List ℕ → S → Parsed S) (Good : S → Type 0)
+    → ((input : List ℕ) (acc after : S) (rest : List ℕ) → member input acc ≡ some (after, rest) → Good acc → Good after)
+    → (count : ℕ) (input : List ℕ) (acc end : S) (rest : List ℕ)
+    → passes (members_body member) count input acc ≡ some (end, rest) → Good acc → Good end
+members-pass _ _ _ zero _ _ _ _ is _ = absurd (cc only is)
+members-pass member Good keeps (suc count) input acc end rest is good =
+    elim (either (is_empty input) (some (acc, [])) _ (end, rest) is) [
+      | inl same ↦ subst Good (the-first acc end [] rest same) good
+      | inr more ↦
+        let one = came-from (member input acc) _ (end, rest) more in
+        let two = came-from (after_member one.0.1) _ (end, rest) one.2 in
+          members-pass member Good keeps count two.0 one.0.0 end rest two.2
+            (keeps input acc one.0.0 one.0.1 one.1 good)
+    ]
+
+list-last : (entries : List ListEntry) (entry : ListEntry) → DistinctList entries → DistinctEntry entry
+    → DistinctList (entries ++ [ entry ])
+list-last [] _ _ last = (last, tt)
+list-last (_ ∷ entries) entry (first, others) last = (first, list-last entries entry others last)
+
+values-put : (members : Dictionary) (key : List ℕ) (entry : ListEntry) → DistinctValues members → DistinctEntry entry
+    → DistinctValues (put key entry members)
+values-put [] _ _ _ new = (new, tt)
+values-put ((name, old) ∷ members) key entry (first, others) new =
+    go (same_text name key) (values-put members key entry others new)
+  where
+    go : (same : Bool) → DistinctValues (put key entry members)
+        → DistinctValues (cond same ((name, entry) ∷ members) ((name, old) ∷ put key entry members))
+    go true _ = (new, others)
+    go false later = (first, later)
+
+list-keeps : (input : List ℕ) (acc after : List ListEntry) (rest : List ℕ)
+    → list_member input acc ≡ some (after, rest) → DistinctList acc → DistinctList after
+list-keeps input acc after rest is distinct =
+    let one = came-from (item_or_inner_list input) _ (after, rest) is in
+      subst DistinctList (the-first (acc ++ [ one.0.0 ]) after one.0.1 rest one.2)
+        (list-last acc one.0.0 distinct (entry-distinct input one.0.0 one.0.1 one.1))
+
+value-distinct : (input : List ℕ) (entry : ListEntry) (rest : List ℕ)
+    → dictionary_value input ≡ some (entry, rest) → DistinctEntry entry
+value-distinct input entry rest is =
+    elim (either (starts (eqb 61) input) (item_or_inner_list (without_first input)) _ (entry, rest) is) [
+      | inl given ↦ entry-distinct (without_first input) entry rest given
+      | inr left ↦
+        let one = came-from (parameters input) _ (entry, rest) left in
+          subst DistinctEntry
+            (the-first (ListEntry.Item (record { bare_item = BareItem.Boolean true; params = one.0.0 })) entry
+              one.0.1 rest one.2)
+            (parameters-distinct input one.0.0 one.0.1 one.1)
+    ]
+
+dictionary-keeps : (input : List ℕ) (acc after : Dictionary) (rest : List ℕ)
+    → dictionary_member input acc ≡ some (after, rest) → DistinctDictionary acc → DistinctDictionary after
+dictionary-keeps input acc after rest is (keys, values) =
+    let one = came-from (key input) _ (after, rest) is in
+    let two = came-from (dictionary_value one.0.1) _ (after, rest) one.2 in
+      subst DistinctDictionary (the-first (put one.0.0 two.0.0 acc) after two.0.1 rest two.2)
+        (insert-distinct acc one.0.0 two.0.0 keys,
+          values-put acc one.0.0 two.0.0 values (value-distinct one.0.1 two.0.0 two.0.1 two.1))
+
+-- ---- Whole fields
+
+parsed : {A : Type 0} (algorithm : List ℕ → Parsed A) (Good : A → Type 0)
+    → ((input : List ℕ) (value : A) (rest : List ℕ) → algorithm input ≡ some (value, rest) → Good value)
+    → (input : List ℕ) (value : A) → parse algorithm input ≡ some value → Good value
+parsed algorithm Good each input value is =
+    let one = came-from (algorithm (skip_sp input)) _ value (only-one (all is_ascii input) _ value is) in
+    let same : one.0.0 ≡ value =
+      let it : some one.0.0 ≡ some value = only-one (is_empty (skip_sp one.0.1)) _ value one.2 in cc only it in
+      subst Good same (each (skip_sp input) one.0.0 one.0.1 one.1)
+
+pub item-parsed : (input : List ℕ) (it : Item) → parse item input ≡ some it → DistinctItem it
+item-parsed = parsed item DistinctItem item-distinct
+
+pub list-parsed : (input : List ℕ) (entries : List ListEntry) → parse list input ≡ some entries → DistinctList entries
+list-parsed =
+    parsed list DistinctList λ input entries rest is.
+      members-pass list_member DistinctList list-keeps (suc (length input)) input [] entries rest is tt
+
+pub dictionary-parsed : (input : List ℕ) (members : Dictionary) → parse dictionary input ≡ some members
+    → DistinctDictionary members
+dictionary-parsed =
+    parsed dictionary DistinctDictionary λ input members rest is.
+      members-pass dictionary_member DistinctDictionary dictionary-keeps (suc (length input)) input [] members rest is
+        (tt, tt)
+
+-- A program that parses a field and passes it on changes only how it is written.
+
+pub item-passed-on : (input text : List ℕ) (it : Item) → parse item input ≡ some it → item_text it ≡ some text
+    → parse item text ≡ some it
+item-passed-on input text it is written = item-round-trip it text written (item-parsed input it is)
+
+pub list-passed-on : (input text : List ℕ) (entries : List ListEntry) → parse list input ≡ some entries
+    → list_text entries ≡ some text → parse list text ≡ some entries
+list-passed-on input text entries is written = list-round-trip entries text written (list-parsed input entries is)
+
+pub dictionary-passed-on : (input text : List ℕ) (members : Dictionary) → parse dictionary input ≡ some members
+    → dictionary_text members ≡ some text → parse dictionary text ≡ some members
+dictionary-passed-on input text members is written =
+    dictionary-round-trip members text written (dictionary-parsed input members is)

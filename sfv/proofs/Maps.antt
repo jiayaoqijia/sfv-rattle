@@ -1,0 +1,287 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Ordered maps, and the second map that says where the keys are.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_cmp_itself, list_eq_itself, same_if_list_eq
+use Rattle.core.specs.Lemmas.Traits.Hash as hashed
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.core.specs.Traits.Cmp use is_eq, text_cmp
+from Rattle.sfv.specs.Common use lookup, put, same_text
+from Rattle.sfv.specs.Places use place_from
+use Rattle.std.specs.Collections.BTree as btree
+from Rattle.std.specs.Collections.BTree use Alters
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub same-is : (x y : List ℕ) → same_text x y ≡ true → x ≡ y
+same-is x y is = same_if_list_eq eqb x y is λ a b e. grind only e
+
+pub itself : (x : List ℕ) → same_text x x ≡ true
+itself x = list_eq_itself eqb x λ a. grind
+
+-- The two ways to compare keys agree.
+compared : (x y : List ℕ) → is_eq (text_cmp x y) ≡ same_text y x
+compared x y = go (is_eq (text_cmp x y)) (same_text y x) refl refl
+  where
+    tied : x ≡ y → is_eq (text_cmp x y) ≡ true
+    tied is = ap (λ it. is_eq (text_cmp x it)) (sym is) ∙ ap is_eq (list_cmp_itself _ x λ a. grind)
+
+    go : (one other : Bool)
+        → is_eq (text_cmp x y) ≡ one
+        → same_text y x ≡ other
+        → is_eq (text_cmp x y) ≡ same_text y x
+    go true true a b = a ∙ sym b
+    go false false a b = a ∙ sym b
+    go true false a b =
+        absurd
+          let is : same_text y x ≡ true =
+              ap (λ it. same_text it x) (sym (hashed.same_text x y a)) ∙ itself x in
+            cc only (is, b)
+    go false true a b =
+        absurd let is : is_eq (text_cmp x y) ≡ true = tied (sym (same-is y x b)) in cc only (is, a)
+
+-- `==` on strings
+pub equals : (x y : List ℕ) → is_eq (text_cmp x y) ≡ same_text x y
+equals x y = compared x y ∙ go (same_text y x) (same_text x y) refl refl
+  where
+    turned : (x y : List ℕ) → same_text x y ≡ true → same_text y x ≡ true
+    turned x y is = ap (λ it. same_text it x) (sym (same-is x y is)) ∙ itself x
+
+    go : (one other : Bool)
+        → same_text y x ≡ one
+        → same_text x y ≡ other
+        → same_text y x ≡ same_text x y
+    go true true a b = a ∙ sym b
+    go false false a b = a ∙ sym b
+    go true false a b = absurd (cc only (turned y x a, b))
+    go false true a b = absurd (cc only (turned x y b, a))
+
+-- The second map after a change
+pub index-inserted :
+    (places new : btree.BTreeMap (List ℕ) ℕ) (key stored : List ℕ) (place : ℕ) (sought : List ℕ)
+    → stored ≡ key
+    → Alters text_cmp places new (text_cmp stored) (some (stored, place)) (some place)
+    → btree.lookup (text_cmp sought) new
+      ≡ cond (same_text key sought) (some place) (btree.lookup (text_cmp sought) places)
+index-inserted places new key stored place sought same alters =
+    ap (btree.lookup (text_cmp sought)) alters.1
+    ∙ lookup-inserted text_total stored place sought places alters.0.0.ascends
+    ∙ ap (λ t. cond t (some place) (btree.lookup (text_cmp sought) places))
+        (compared sought stored ∙ ap (λ it. same_text it sought) same)
+
+mod _ {V : Type 0} where
+  -- ---- Searching one after another
+
+  pub lookup-here : (key : List ℕ) (map : List (List ℕ × V)) (i : ℕ) (entry : List ℕ × V)
+      → get_elem? map i ≡ some entry
+      → lookup key (drop i map)
+        ≡ cond (same_text entry.0 key) (some entry.1) (lookup key (drop (i + 1) map))
+  lookup-here key map i entry at = ap (lookup key) (drop_next map i at)
+
+  pub put-here : (key : List ℕ) (value : V) (map : List (List ℕ × V)) (i : ℕ) (entry : List ℕ × V)
+      → get_elem? map i ≡ some entry
+      → put key value (drop i map)
+        ≡ cond
+            (same_text entry.0 key)
+            ((entry.0, value) ∷ drop (i + 1) map)
+            (entry ∷ put key value (drop (i + 1) map))
+  put-here key value map i entry at = ap (put key value) (drop_next map i at)
+
+  pub put-passes : (key : List ℕ) (value : V) (map : List (List ℕ × V)) (i : ℕ) (entry : List ℕ × V)
+      → get_elem? map i ≡ some entry
+      → same_text entry.0 key ≡ false
+      → take i map ++ put key value (drop i map)
+        ≡ take (i + 1) map ++ put key value (drop (i + 1) map)
+  put-passes key value map i entry at other =
+      ap (λ it. take i map ++ it)
+        (put-here key value map i entry at
+          ∙ ap
+              (λ t.
+                cond t ((entry.0, value) ∷ drop (i + 1) map)
+                  (entry ∷ put key value (drop (i + 1) map)))
+              other)
+      ∙ sym (append_assoc (take i map) [ entry ] (put key value (drop (i + 1) map)))
+      ∙ ap (λ it. it ++ put key value (drop (i + 1) map)) (sym (take_next map i at))
+
+  -- A write in the middle
+  pub set-is : {A : Type 0} (list : List A) (i : ℕ) (old new : A)
+      → get_elem? list i ≡ some old
+      → set list i new ≡ take i list ++ new ∷ drop (i + 1) list
+  set-is [] _ _ _ at = absurd (cc only at)
+  set-is (_ ∷ _) zero _ _ _ = refl
+  set-is (x ∷ rest) (suc i) old new at =
+      ap (λ it. x ∷ it) (set-is rest i old new at)
+      ∙ ap (λ n. x ∷ take i rest ++ new ∷ drop n (x ∷ rest))
+          let it : suc (i + 1) ≡ suc i + 1 = omega in it
+
+  pub put-found : (key : List ℕ) (value : V) (map : List (List ℕ × V)) (i : ℕ) (entry : List ℕ × V)
+      → get_elem? map i ≡ some entry
+      → same_text entry.0 key ≡ true
+      → take i map ++ put key value (drop i map) ≡ set map i (entry.0, value)
+  put-found key value map i entry at same =
+      ap (λ it. take i map ++ it)
+        (put-here key value map i entry at
+          ∙ ap
+              (λ t.
+                cond t ((entry.0, value) ∷ drop (i + 1) map)
+                  (entry ∷ put key value (drop (i + 1) map)))
+              same)
+      ∙ sym (set-is map i entry (entry.0, value) at)
+
+  -- ---- Places
+
+  -- What comes after `start` is `start` and the place in the list.
+  pub place-is : (start : ℕ) (key : List ℕ) (map : List (List ℕ × V)) (place : ℕ)
+      → place_from start key map ≡ some place
+      → (start ≤ place) × (place < start + length map)
+  place-is _ _ [] _ found = absurd (cc only found)
+  place-is start key ((other, value) ∷ rest) place found =
+      go (place-is (suc start) key rest place) (same_text other key) found
+    where
+      go :
+          (place_from (suc start) key rest ≡ some place
+            → (suc start ≤ place) × (place < suc start + length rest))
+          → (same : Bool) → cond same (some start) (place_from (suc start) key rest) ≡ some place
+          → (start ≤ place) × (place < start + length ((other, value) ∷ rest))
+      go _ true found =
+          let same : start ≡ place = cc only found in (omega only same, omega only same)
+      go earlier false found = let later = earlier found in (omega only later, omega only later)
+
+  pub put-at :
+      (start : ℕ) (key : List ℕ) (value : V) (map : List (List ℕ × V)) (i : ℕ) (entry : List ℕ × V)
+      → place_from start key map ≡ some (start + i)
+      → get_elem? map i ≡ some entry
+      → put key value map ≡ set map i (entry.0, value)
+  put-at _ _ _ [] _ _ found _ = absurd (cc only found)
+  put-at start key value ((other, old) ∷ rest) i entry found at =
+      go (λ i. put-at (suc start) key value rest i entry) (same_text other key) i found at
+    where
+      go :
+          ((i : ℕ)
+            → place_from (suc start) key rest ≡ some (suc start + i)
+            → get_elem? rest i ≡ some entry
+            → put key value rest ≡ set rest i (entry.0, value))
+          → (same : Bool) (i : ℕ)
+          → cond same (some start) (place_from (suc start) key rest) ≡ some (start + i)
+          → get_elem? ((other, old) ∷ rest) i ≡ some entry
+          → cond same ((other, value) ∷ rest) ((other, old) ∷ put key value rest)
+            ≡ set ((other, old) ∷ rest) i (entry.0, value)
+      go _ true zero _ at =
+          let is : (other, old) ≡ entry = cc only at in ap (λ it. (it.0, value) ∷ rest) is
+      go _ true (suc i) found _ =
+          absurd let same : start ≡ start + suc i = cc only found in omega only same
+      go _ false zero found _ =
+          absurd (omega only (place-is (suc start) key rest (start + 0) found))
+      go later false (suc i) found at =
+          ap (λ it. (other, old) ∷ it)
+            (later i (found ∙ ap some let it : start + suc i ≡ suc start + i = omega in it) at)
+
+  -- If the key is there, `put` moves nothing.
+  pub place-put :
+      (start : ℕ) (key : List ℕ) (value : V) (map : List (List ℕ × V)) (place : ℕ) (sought : List ℕ)
+      → place_from start key map ≡ some place
+      → place_from start sought (put key value map) ≡ place_from start sought map
+  place-put _ _ _ [] _ _ found = absurd (cc only found)
+  place-put start key value ((other, old) ∷ rest) place sought found =
+      go (place-put (suc start) key value rest place sought) (same_text other key) found
+    where
+      go :
+          (place_from (suc start) key rest ≡ some place
+            → place_from (suc start) sought (put key value rest)
+              ≡ place_from (suc start) sought rest)
+          → (same : Bool) → cond same (some start) (place_from (suc start) key rest) ≡ some place
+          → place_from start sought
+              (cond same ((other, value) ∷ rest) ((other, old) ∷ put key value rest))
+            ≡ place_from start sought ((other, old) ∷ rest)
+      go _ true _ = refl
+      go later false found = ap (λ it. cond (same_text other sought) (some start) it) (later found)
+
+  pub put-length : (key : List ℕ) (value : V) (map : List (List ℕ × V))
+      → length (put key value map) ≤ suc (length map)
+  put-length _ _ [] = omega
+  put-length key value ((other, old) ∷ rest) = go (put-length key value rest) (same_text other key)
+    where
+      go :
+          length (put key value rest) ≤ suc (length rest)
+          → (same : Bool)
+          → length (cond same ((other, value) ∷ rest) ((other, old) ∷ put key value rest))
+            ≤ suc (suc (length rest))
+      go _ true = omega
+      go later false = omega only later
+
+  pub put-new : (start : ℕ) (key : List ℕ) (value : V) (map : List (List ℕ × V))
+      → place_from start key map ≡ none
+      → put key value map ≡ map ++ [ (key, value) ]
+  put-new _ _ _ [] _ = refl
+  put-new start key value ((other, old) ∷ rest) missing =
+      go (put-new (suc start) key value rest) (same_text other key) missing
+    where
+      go :
+          (place_from (suc start) key rest ≡ none → put key value rest ≡ rest ++ [ (key, value) ])
+          → (same : Bool) → cond same (some start) (place_from (suc start) key rest) ≡ none
+          → cond same ((other, value) ∷ rest) ((other, old) ∷ put key value rest)
+            ≡ (other, old) ∷ rest ++ [ (key, value) ]
+      go _ true wrong = absurd (cc only wrong)
+      go later false missing = ap (λ it. (other, old) ∷ it) (later missing)
+
+  pub place-new : (start : ℕ) (key : List ℕ) (value : V) (map : List (List ℕ × V)) (sought : List ℕ)
+      → place_from start key map ≡ none
+      → place_from start sought (map ++ [ (key, value) ])
+        ≡ cond (same_text key sought) (some (start + length map)) (place_from start sought map)
+  place-new start key _ [] sought _ =
+      ap (λ n. cond (same_text key sought) (some n) none) let it : start ≡ start + 0 = omega in it
+  place-new start key value ((other, old) ∷ rest) sought missing =
+      go (place-new (suc start) key value rest sought) (same_text other sought)
+        (same_text key sought) refl refl
+    where
+      later : place_from (suc start) key rest ≡ none
+      later = second (same_text other key) missing
+        where
+          second : (same : Bool)
+              → cond same (some start) (place_from (suc start) key rest) ≡ none
+              → place_from (suc start) key rest ≡ none
+          second true wrong = absurd (cc only wrong)
+          second false is = is
+
+      not_other : same_text other key ≡ false
+      not_other = first (same_text other key) missing
+        where
+          first : (same : Bool)
+              → cond same (some start) (place_from (suc start) key rest) ≡ none
+              → same ≡ false
+          first true wrong = absurd (cc only wrong)
+          first false _ = refl
+
+      go :
+          (place_from (suc start) key rest ≡ none
+            → place_from (suc start) sought (rest ++ [ (key, value) ])
+              ≡ cond
+                  (same_text key sought)
+                  (some (suc start + length rest))
+                  (place_from (suc start) sought rest))
+          → (here new : Bool) → same_text other sought ≡ here
+          → same_text key sought ≡ new
+          → cond here (some start) (place_from (suc start) sought (rest ++ [ (key, value) ]))
+            ≡ cond new
+                (some (start + suc (length rest)))
+                (cond here (some start) (place_from (suc start) sought rest))
+      go _ true true is is' =
+          absurd
+            let same : same_text other key ≡ true =
+                ap (λ it. same_text it key) (same-is other sought is ∙ sym (same-is key sought is'))
+                ∙ itself key in
+              cc only (same, not_other)
+      go _ true false _ _ = refl
+      go earlier false new _ is' = earlier later ∙ λ j.
+          cond (is' j)
+            (some let it : suc start + length rest ≡ start + suc (length rest) = omega in it j)
+            (place_from (suc start) sought rest)

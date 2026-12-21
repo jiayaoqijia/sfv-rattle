@@ -1,0 +1,56 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The loops for Strings and Display Strings, a run at a time.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.sfv.specs.Characters use is_plain, is_printable, is_unescaped
+from Rattle.sfv.specs.Common use all, behind, front
+from Rattle.sfv.specs.Laws.Runs use front-all, front-behind
+from Rattle.sfv.specs.Parsing use Any, First, Second, display_loop, hex_value, is_hex, string_loop
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub plain-in : (run rest output : List ℕ)
+    → all is_plain run ≡ true
+    → string_loop false (run ++ rest) output ≡ string_loop false rest (output ++ run)
+plain-in [] rest output _ = ap (string_loop false rest) (sym (append-nil output))
+plain-in (c ∷ run) rest output plain =
+    let no_backslash : eqb c 92 ≡ false = grind only plain in
+    let no_quote : eqb c 34 ≡ false = grind only plain in
+    let prints : is_printable c ≡ true = grind only plain in
+    rw (no_backslash, no_quote, prints)
+      (plain-in run rest (output ++ [ c ]) (grind only plain)
+        ∙ ap (string_loop false rest) (append_assoc output [ c ] run))
+
+pub unescaped-in : (run rest output : List ℕ)
+    → all is_unescaped run ≡ true
+    → display_loop Any (run ++ rest) output ≡ display_loop Any rest (output ++ run)
+unescaped-in [] rest output _ = ap (display_loop Any rest) (sym (append-nil output))
+unescaped-in (c ∷ run) rest output plain =
+    let no_percent : eqb c 37 ≡ false = grind only plain in
+    let no_quote : eqb c 34 ≡ false = grind only plain in
+    let prints : is_printable c ≡ true = grind only plain in
+    rw (prints, no_percent, no_quote)
+      (unescaped-in run rest (output ++ [ c ]) (grind only plain)
+        ∙ ap (display_loop Any rest) (append_assoc output [ c ] run))
+
+-- A whole run at once
+pub plain-run : (text output : List ℕ)
+    → string_loop false text output
+      ≡ string_loop false (behind is_plain text) (output ++ front is_plain text)
+plain-run text output =
+    ap (λ it. string_loop false it output) (sym (front-behind is_plain text))
+    ∙ plain-in (front is_plain text) (behind is_plain text) output (front-all is_plain text)
+
+pub unescaped-run : (text output : List ℕ)
+    → display_loop Any text output
+      ≡ display_loop Any (behind is_unescaped text) (output ++ front is_unescaped text)
+unescaped-run text output =
+    ap (λ it. display_loop Any it output) (sym (front-behind is_unescaped text))
+    ∙ unescaped-in (front is_unescaped text) (behind is_unescaped text) output
+        (front-all is_unescaped text)

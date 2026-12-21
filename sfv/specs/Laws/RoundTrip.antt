@@ -1,0 +1,895 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Parsing what was serialized gives the same value back, for every value that has a text and no key twice.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
+from Rattle.sfv.specs.Characters use
+    is_ascii, is_digit, is_key, is_ows, is_sp, is_token, starts_key, starts_token
+from Rattle.sfv.specs.Common use
+    Parsed, all, and_then, is_empty, lookup, magnitude, put, same_text, starts, valued,
+    without_first
+from Rattle.sfv.specs.Distinct use
+    Distinct, DistinctDictionary, DistinctEntry, DistinctItem, DistinctItems, DistinctList,
+    DistinctValues
+from Rattle.sfv.specs.Laws.Adding use
+    dictionary-are, items-are, list-are, members, members-first, members-next, members-none,
+    other-member, other-text, true-member, true-text
+from Rattle.sfv.specs.Laws.Ascii use IsAscii, dictionary-ascii, item-ascii, list-ascii
+from Rattle.sfv.specs.Laws.BareItems use bare-back, bare-begins, key-back, tested
+from Rattle.sfv.specs.Laws.Loops use
+    dictionary-start, dictionary_from, dictionary_from-is, items-start, items_from, items_from-is,
+    list-start, list_from, list_from-is, parameters-start, parameters_from, parameters_from-is
+from Rattle.sfv.specs.Laws.Runs use behind-stops
+from Rattle.sfv.specs.Parsing use
+    Dictionary, Parameters, after_member, bare_item, dictionary, dictionary_value, inner_list,
+    inner_list_end, item, item_or_inner_list, key, list, parameter_value, parameters, parse,
+    skip_ows, skip_sp
+from Rattle.sfv.specs.Serializing use
+    bare_item_text, dictionary_text, entry_text, inner_list_text, is_true, item_text, items_text,
+    joined, key_text, list_text, member_text, member_value_text, parameter_value_text,
+    parameters_text
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Taking a text apart
+
+record Parts (one two : Option (List ℕ)) (text : List ℕ) : Type 0 where
+  first : List ℕ
+  second : List ℕ
+  first-is : one ≡ some first
+  second-is : two ≡ some second
+  whole : text ≡ first ++ second
+
+parts :
+    (one two : Option (List ℕ)) (text : List ℕ) → joined one two ≡ some text → Parts one two text
+parts none _ _ is = absurd (cc only is)
+parts (some _) none _ is = absurd (cc only is)
+parts (some first) (some second) _ is = record {
+  first = first;
+  second = second;
+  first-is = refl;
+  second-is = refl;
+  whole = sym (cc only is);
+}
+
+-- ---- What may come next
+
+-- After an item: nothing, a space, `)` or `,`
+goes_on : ℕ → Bool
+goes_on c = not (eqb c 32 || eqb c 41 || eqb c 44)
+
+Follows : List ℕ → Type 0
+Follows rest = starts goes_on rest ≡ false
+
+-- After a key or a value: the same, or `;`
+record Stops (rest : List ℕ) : Type 0 where
+  no_token : starts is_token rest ≡ false
+  no_equals : starts (eqb 61) rest ≡ false
+
+stops : (rest : List ℕ) → Follows rest → Stops rest
+unfolding Follows goes_on
+stops [] _ = record { no_token = refl; no_equals = refl }
+stops (c ∷ _) follows = record { no_token = grind only follows; no_equals = grind only follows }
+
+no-semicolon : (rest : List ℕ) → Follows rest → starts (eqb 59) rest ≡ false
+unfolding Follows goes_on
+no-semicolon [] _ = refl
+no-semicolon (c ∷ _) follows = grind only follows
+
+no-key : (rest : List ℕ) → Stops rest → starts is_key rest ≡ false
+no-key [] _ = refl
+no-key (c ∷ _) stops = let it : is_token c ≡ false = stops.no_token in grind only it
+
+-- How a text begins: with none of space, tab, `(`, `)` and `,`
+begins : ℕ → Bool
+begins c = not (eqb c 32 || eqb c 9 || eqb c 40 || eqb c 41 || eqb c 44)
+
+-- The same, or with `(`
+begins_entry : ℕ → Bool
+begins_entry c = not (eqb c 32 || eqb c 9)
+
+starts-append :
+    (is : ℕ → Bool) (text rest : List ℕ) → starts is text ≡ true → starts is (text ++ rest) ≡ true
+starts-append _ [] _ is = absurd (cc only is)
+starts-append _ (_ ∷ _) _ is = is
+
+starts-other : (is other : ℕ → Bool) (text : List ℕ) (answer : Bool)
+    → ((c : ℕ) → is c ≡ true → other c ≡ answer)
+    → starts is text ≡ true
+    → starts other text ≡ answer
+starts-other _ _ [] _ _ is = absurd (cc only is)
+starts-other _ _ (c ∷ _) _ each is = each c is
+
+mod _ (text : List ℕ) (begin : starts begins text ≡ true) where
+  entry-begins : starts begins_entry text ≡ true
+  unfolding begins begins_entry
+  entry-begins = starts-other begins begins_entry text true (λ c is. grind only is) begin
+
+  no-open : starts (eqb 40) text ≡ false
+  unfolding begins
+  no-open = starts-other begins (eqb 40) text false (λ c is. grind only is) begin
+
+  no-close : starts (eqb 41) text ≡ false
+  unfolding begins
+  no-close = starts-other begins (eqb 41) text false (λ c is. grind only is) begin
+
+mod _ (text : List ℕ) (begin : starts begins_entry text ≡ true) where
+  no-space : skip_sp text ≡ text
+  unfolding begins_entry
+  no-space =
+      behind-stops is_sp text
+        (starts-other begins_entry is_sp text false (λ c is. grind only is) begin)
+
+  no-ows : skip_ows text ≡ text
+  unfolding begins_entry
+  no-ows =
+      behind-stops is_ows text
+        (starts-other begins_entry is_ows text false (λ c is. grind only is) begin)
+
+  not-empty : is_empty text ≡ false
+  not-empty = go text begin
+    where
+      go : (text : List ℕ) → starts begins_entry text ≡ true → is_empty text ≡ false
+      go [] is = absurd (cc only is)
+      go (_ ∷ _) _ = refl
+
+key-begins : (name text : List ℕ) → key_text name ≡ some text → starts begins text ≡ true
+unfolding begins
+key-begins name text is =
+    let made = tested (starts starts_key name && all is_key name) name text is in
+    starts-other starts_key begins text true (λ c is. grind only is)
+      (ap (starts starts_key) (sym made.1)
+        ∙ let it : starts starts_key name ≡ true = grind only made.0 in it)
+
+item-begins : (it : Item) (text : List ℕ) → item_text it ≡ some text → starts begins text ≡ true
+unfolding begins
+item-begins it text is =
+    let cut = parts (bare_item_text it.bare_item) (parameters_text it.params) text is in
+    ap (starts begins) cut.whole
+    ∙ starts-append begins cut.first cut.second (bare-begins it.bare_item cut.first cut.first-is)
+
+entry-start : (entry : ListEntry) (text : List ℕ)
+    → entry_text entry ≡ some text
+    → starts begins_entry text ≡ true
+unfolding begins_entry
+entry-start (ListEntry.Item it) text is = entry-begins text (item-begins it text is)
+entry-start (ListEntry.InnerList it) text is =
+    let cut =
+      parts (some [ 40 ])
+        (joined (items_text it.items) (joined (some [ 41 ]) (parameters_text it.params))) text is in
+    let open_is : cut.first ≡ [ 40 ] = sym (cc only cut.first-is) in
+    ap (starts begins_entry) (cut.whole ∙ ap (λ it. it ++ cut.second) open_is)
+
+-- ---- Maps
+
+mod _ {V : Type 0} where
+  turned : (x y : List ℕ) → same_text x y ≡ true → same_text y x ≡ true
+  turned x y is =
+      ap (λ it. same_text it x) (sym (same_if_list_eq eqb x y is λ a b e. grind only e))
+      ∙ list_eq_itself eqb x λ a. grind
+
+  other-key : (acc rest : List (List ℕ × V)) (key other : List ℕ) (value : V)
+      → lookup other (acc ++ (key, value) ∷ rest) ≡ none
+      → same_text key other ≡ false
+  other-key [] rest key other value is = go (same_text key other) is
+    where
+      go : (same : Bool) → cond same (some value) (lookup other rest) ≡ none → same ≡ false
+      go true wrong = absurd (cc only wrong)
+      go false _ = refl
+  other-key ((name, old) ∷ acc) rest key other value is =
+      other-key acc rest key other value (go (same_text name other) is)
+    where
+      go : (same : Bool)
+          → cond same (some old) (lookup other (acc ++ (key, value) ∷ rest)) ≡ none
+          → lookup other (acc ++ (key, value) ∷ rest) ≡ none
+      go true wrong = absurd (cc only wrong)
+      go false is = is
+
+  put-last : (acc rest : List (List ℕ × V)) (key : List ℕ) (value : V)
+      → Distinct (acc ++ (key, value) ∷ rest)
+      → put key value acc ≡ acc ++ [ (key, value) ]
+  put-last [] _ _ _ _ = refl
+  put-last ((name, old) ∷ acc) rest key value (new, distinct) =
+      go (same_text name key) refl (put-last acc rest key value distinct)
+    where
+      go : (same : Bool)
+          → same_text name key ≡ same
+          → put key value acc ≡ acc ++ [ (key, value) ]
+          → cond same ((name, value) ∷ acc) ((name, old) ∷ put key value acc)
+            ≡ (name, old) ∷ acc ++ [ (key, value) ]
+      go true is _ = absurd (cc only (turned name key is, other-key acc rest key name value new))
+      go false _ later = ap (λ it. (name, old) ∷ it) later
+
+  other-way : (x y : List ℕ) → same_text x y ≡ false → same_text y x ≡ false
+  other-way x y is = go (same_text y x) refl
+    where
+      go : (same : Bool) → same_text y x ≡ same → same_text y x ≡ false
+      go true wrong = absurd (cc only (turned y x wrong, is))
+      go false it = it
+
+  lookup-put : (entries : List (List ℕ × V)) (key other : List ℕ) (value : V)
+      → same_text key other ≡ false → lookup other entries ≡ none
+      → lookup other (put key value entries) ≡ none
+  lookup-put [] key other value differs _ = ap (λ t. cond t (some value) none) differs
+  lookup-put ((name, old) ∷ entries) key other value differs is =
+      go (same_text name key) (same_text name other) refl is (lookup-put entries key other value differs)
+    where
+      go : (same found : Bool) → same_text name other ≡ found
+          → cond found (some old) (lookup other entries) ≡ none
+          → (lookup other entries ≡ none → lookup other (put key value entries) ≡ none)
+          → lookup other (cond same ((name, value) ∷ entries) ((name, old) ∷ put key value entries)) ≡ none
+      go _ true _ wrong _ = absurd (cc only wrong)
+      go true false apart rest _ = ap (λ t. cond t (some value) (lookup other entries)) apart ∙ rest
+      go false false apart rest later =
+          ap (λ t. cond t (some old) (lookup other (put key value entries))) apart ∙ later rest
+
+  -- `insert` never makes a key come twice.
+  pub insert-distinct : (entries : List (List ℕ × V)) (key : List ℕ) (value : V)
+      → Distinct entries → Distinct (put key value entries)
+  insert-distinct [] _ _ _ = (refl, tt)
+  insert-distinct ((name, old) ∷ entries) key value (new, distinct) =
+      go (same_text name key) refl (insert-distinct entries key value distinct)
+    where
+      go : (same : Bool) → same_text name key ≡ same → Distinct (put key value entries)
+          → Distinct (cond same ((name, value) ∷ entries) ((name, old) ∷ put key value entries))
+      go true _ _ = (new, distinct)
+      go false differs others = (lookup-put entries key name value (other-way name key differs) new, others)
+
+-- ---- Parameters
+
+parameter-back : (value : BareItem) (text rest : List ℕ)
+    → parameter_value_text value ≡ some text
+    → Stops rest
+    → (parameter_value (text ++ rest) ≡ some (value, rest)) × (starts is_key (text ++ rest) ≡ false)
+parameter-back value text rest is stops = go (is_true value) refl
+  where
+    go : (test : Bool)
+        → is_true value ≡ test
+        → (parameter_value (text ++ rest) ≡ some (value, rest))
+          × (starts is_key (text ++ rest) ≡ false)
+    go true test-is =
+        let empty : text ≡ [] =
+          let it : some [] ≡ some text = sym (true-text value test-is) ∙ is in sym (cc only it) in
+        let whole : text ++ rest ≡ rest = ap (λ it. it ++ rest) empty in
+        (ap parameter_value whole
+            ∙ ap (λ t. cond t (bare_item (without_first rest)) (some (BareItem.Boolean true, rest)))
+                stops.no_equals
+            ∙ ap (λ it. some (it, rest)) (sym (only-true value test-is)),
+          ap (starts is_key) whole ∙ no-key rest stops)
+      where
+        only-true : (value : BareItem) → is_true value ≡ true → value ≡ BareItem.Boolean true
+        only-true (BareItem.Boolean true) _ = refl
+        only-true (BareItem.Boolean false) wrong = absurd (cc only wrong)
+        only-true (BareItem.Integer _) wrong = absurd (cc only wrong)
+        only-true (BareItem.Decimal _) wrong = absurd (cc only wrong)
+        only-true (BareItem.String _) wrong = absurd (cc only wrong)
+        only-true (BareItem.Token _) wrong = absurd (cc only wrong)
+        only-true (BareItem.ByteSequence _) wrong = absurd (cc only wrong)
+        only-true (BareItem.Date _) wrong = absurd (cc only wrong)
+        only-true (BareItem.DisplayString _) wrong = absurd (cc only wrong)
+    go false test-is =
+        let cut =
+          parts (some [ 61 ]) (bare_item_text value) text (sym (other-text value test-is) ∙ is) in
+        let equals : cut.first ≡ [ 61 ] = sym (cc only cut.first-is) in
+        let whole : text ++ rest ≡ 61 ∷ cut.second ++ rest =
+          ap (λ it. it ++ rest) (cut.whole ∙ ap (λ it. it ++ cut.second) equals) in
+        (ap parameter_value whole ∙ bare-back value cut.second rest cut.second-is stops.no_token,
+          ap (starts is_key) whole)
+
+-- What the first parameters have before them
+parameters-stop : (params : Parameters) (text rest : List ℕ)
+    → parameters_text params ≡ some text
+    → Follows rest
+    → Stops (text ++ rest)
+parameters-stop [] text rest is follows =
+    let empty : text ≡ [] = sym (cc only is) in
+    subst (λ it. Stops (it ++ rest)) (sym empty) (stops rest follows)
+parameters-stop ((name, value) ∷ params) text rest is _ =
+    let cut =
+      parts (some [ 59 ])
+        (joined (key_text name) (joined (parameter_value_text value) (parameters_text params))) text
+        is in
+    let semicolon : cut.first ≡ [ 59 ] = sym (cc only cut.first-is) in
+    let whole : text ++ rest ≡ 59 ∷ cut.second ++ rest =
+      ap (λ it. it ++ rest) (cut.whole ∙ ap (λ it. it ++ cut.second) semicolon) in
+    subst Stops (sym whole) (record { no_token = refl; no_equals = refl })
+
+parameters-back : (params acc : Parameters) (text rest : List ℕ)
+    → parameters_text params ≡ some text
+    → Distinct (acc ++ params)
+    → Follows rest
+    → parameters_from (text ++ rest) acc ≡ some (acc ++ params, rest)
+parameters-back [] acc text rest is _ follows =
+    let empty : text ≡ [] = sym (cc only is) in
+    ap (λ it. parameters_from (it ++ rest) acc) empty
+    ∙ parameters_from-is rest acc
+    ∙ ap
+        (λ t.
+          cond t
+            (and_then (key (skip_sp (without_first rest))) λ key.
+              and_then (parameter_value key.1)
+                λ value. parameters_from value.1 (put key.0 value.0 acc))
+            (some (acc, rest)))
+        (no-semicolon rest follows)
+    ∙ ap (λ it. some (it, rest)) (sym (append-nil acc))
+parameters-back ((name, value) ∷ params) acc text rest is distinct follows =
+    let cut =
+      parts (some [ 59 ])
+        (joined (key_text name) (joined (parameter_value_text value) (parameters_text params))) text
+        is in
+    let cut' =
+      parts (key_text name) (joined (parameter_value_text value) (parameters_text params))
+        cut.second cut.second-is in
+    let cut'' =
+      parts (parameter_value_text value) (parameters_text params) cut'.second cut'.second-is in
+    let semicolon : cut.first ≡ [ 59 ] = sym (cc only cut.first-is) in
+    let last = cut''.second ++ rest in
+    let after =
+      parameter-back value cut''.first last cut''.first-is
+        (parameters-stop params cut''.second rest cut''.second-is follows) in
+    let whole : text ++ rest ≡ 59 ∷ cut'.first ++ (cut''.first ++ last) =
+      ap (λ it. it ++ rest)
+        (cut.whole ∙ ap (λ it. it ++ cut.second) semicolon ∙ ap (λ it. 59 ∷ it) cut'.whole)
+      ∙ ap (λ it. 59 ∷ it)
+          (append_assoc cut'.first cut'.second rest
+            ∙ ap (λ it. cut'.first ++ it)
+                (ap (λ it. it ++ rest) cut''.whole ∙ append_assoc cut''.first cut''.second rest)) in
+    let begin =
+      starts-append begins cut'.first (cut''.first ++ last)
+        (key-begins name cut'.first cut'.first-is) in
+    let named : key (skip_sp (cut'.first ++ (cut''.first ++ last)))
+        ≡ some (name, cut''.first ++ last) =
+      ap key (
+        no-space (cut'.first ++ (cut''.first ++ last))
+          (entry-begins (cut'.first ++ (cut''.first ++ last)) begin))
+      ∙ key-back name cut'.first (cut''.first ++ last) cut'.first-is after.1 in
+    ap (λ it. parameters_from it acc) whole
+    ∙ parameters_from-is (59 ∷ cut'.first ++ (cut''.first ++ last)) acc
+    ∙ ap
+        (λ step. and_then step λ key.
+          and_then (parameter_value key.1) λ value. parameters_from value.1 (put key.0 value.0 acc))
+        named
+    ∙ ap (λ step. and_then step λ value. parameters_from value.1 (put name value.0 acc)) after.0
+    ∙ ap (parameters_from last) (put-last acc params name value distinct)
+    ∙ parameters-back params (acc ++ [ (name, value) ]) cut''.second rest cut''.second-is
+        (subst Distinct (sym (append_assoc acc [ (name, value) ] params)) distinct) follows
+    ∙ ap (λ it. some (it, rest)) (append_assoc acc [ (name, value) ] params)
+
+all-parameters : (params : Parameters) (text rest : List ℕ)
+    → parameters_text params ≡ some text
+    → Distinct params
+    → Follows rest
+    → parameters (text ++ rest) ≡ some (params, rest)
+all-parameters params text rest is distinct follows =
+    parameters-start (text ++ rest) ∙ parameters-back params [] text rest is distinct follows
+
+-- ---- Items
+
+item-back : (it : Item) (text rest : List ℕ)
+    → item_text it ≡ some text
+    → DistinctItem it
+    → Follows rest
+    → item (text ++ rest) ≡ some (it, rest)
+item-back record { bare_item = value; params = params } text rest is distinct follows =
+    let cut = parts (bare_item_text value) (parameters_text params) text is in
+    ap item (ap (λ it. it ++ rest) cut.whole ∙ append_assoc cut.first cut.second rest)
+    ∙ ap
+        (λ step. and_then step λ bare.
+          and_then (parameters bare.1)
+            λ params. some (record { bare_item = bare.0; params = params.0 }, params.1))
+        (bare-back value cut.first (cut.second ++ rest) cut.first-is
+          (parameters-stop params cut.second rest cut.second-is follows).no_token)
+    ∙ ap
+        (λ step.
+          and_then step λ params. some (record { bare_item = value; params = params.0 }, params.1))
+        (all-parameters params cut.second rest cut.second-is distinct follows)
+
+-- ---- Inner Lists
+
+go-on : List ℕ → Bool
+go-on = starts λ c. eqb c 32 || eqb c 41
+
+items-step : (input text rest : List ℕ) (it : Item) (acc : List Item)
+    → is_empty input ≡ false
+    → skip_sp input ≡ text ++ rest
+    → item_text it ≡ some text
+    → DistinctItem it
+    → go-on rest ≡ true
+    → Follows rest
+    → items_from input acc ≡ items_from rest (acc ++ [ it ])
+unfolding go-on
+items-step input text rest it acc some_are start is distinct more follows =
+    let no_end : starts (eqb 41) (text ++ rest) ≡ false =
+      no-close (text ++ rest) (starts-append begins text rest (item-begins it text is)) in
+    items_from-is input acc
+    ∙ (λ j. cond (some_are j) none (
+        cond (starts (eqb 41) (start j)) (inner_list_end acc (without_first (start j))) (
+          and_then (item (start j)) λ next.
+            cond (starts (λ c. eqb c 32 || eqb c 41) next.1) (items_from next.1 (acc ++ [ next.0 ]))
+              none)))
+    ∙ (λ j. cond (no_end j) (inner_list_end acc (without_first (text ++ rest))) (
+        and_then (item-back it text rest is distinct follows j) λ next.
+          cond (starts (λ c. eqb c 32 || eqb c 41) next.1) (items_from next.1 (acc ++ [ next.0 ]))
+            none))
+    ∙ ap (λ t. cond t (items_from rest (acc ++ [ it ])) none) more
+
+go-on-follows : (rest : List ℕ) → go-on rest ≡ true → Follows rest
+unfolding go-on Follows goes_on
+go-on-follows [] wrong = absurd (cc only wrong)
+go-on-follows (c ∷ _) is = grind only is
+
+-- The other items begin with a space, and `)` comes last.
+others-go : (items : List Item) (text last : List ℕ)
+    → members item_text [ 32 ] false items ≡ some text
+    → go-on (text ++ 41 ∷ last) ≡ true
+unfolding go-on
+others-go [] text last is =
+    let empty : text ≡ [] =
+      let it = sym (members-none item_text [ 32 ] false) ∙ is in sym (cc only it) in
+    ap (λ it. starts (λ c. eqb c 32 || eqb c 41) (it ++ 41 ∷ last)) empty
+others-go (it ∷ items) text last is =
+    let cut =
+      parts (some [ 32 ]) (joined (item_text it) (members item_text [ 32 ] false items)) text
+        (sym (members-next item_text [ 32 ] it items) ∙ is) in
+    let space : cut.first ≡ [ 32 ] = sym (cc only cut.first-is) in
+    ap (λ it. starts (λ c. eqb c 32 || eqb c 41) (it ++ 41 ∷ last))
+      (cut.whole ∙ ap (λ it. it ++ cut.second) space)
+
+items-back : (items acc : List Item) (text last : List ℕ)
+    → members item_text [ 32 ] false items ≡ some text
+    → DistinctItems items
+    → items_from (text ++ 41 ∷ last) acc ≡ inner_list_end (acc ++ items) last
+items-back [] acc text last is _ =
+    let empty : text ≡ [] =
+      let it = sym (members-none item_text [ 32 ] false) ∙ is in sym (cc only it) in
+    ap (λ it. items_from (it ++ 41 ∷ last) acc) empty
+    ∙ items_from-is (41 ∷ last) acc
+    ∙ ap (λ it. inner_list_end it last) (sym (append-nil acc))
+items-back (it ∷ items) acc text last is (distinct, others) =
+    let cut =
+      parts (some [ 32 ]) (joined (item_text it) (members item_text [ 32 ] false items)) text
+        (sym (members-next item_text [ 32 ] it items) ∙ is) in
+    let cut' =
+      parts (item_text it) (members item_text [ 32 ] false items) cut.second cut.second-is in
+    let space : cut.first ≡ [ 32 ] = sym (cc only cut.first-is) in
+    let rest = cut'.second ++ 41 ∷ last in
+    let whole : text ++ 41 ∷ last ≡ 32 ∷ cut'.first ++ rest =
+      ap (λ it. it ++ 41 ∷ last)
+        (cut.whole ∙ ap (λ it. it ++ cut.second) space ∙ ap (λ it. 32 ∷ it) cut'.whole)
+      ∙ ap (λ it. 32 ∷ it) (append_assoc cut'.first cut'.second (41 ∷ last)) in
+    let begin = starts-append begins cut'.first rest (item-begins it cut'.first cut'.first-is) in
+    let more = others-go items cut'.second last cut'.second-is in
+    ap (λ it. items_from it acc) whole
+    ∙ items-step (32 ∷ cut'.first ++ rest) cut'.first rest it acc refl
+        (no-space (cut'.first ++ rest) (entry-begins (cut'.first ++ rest) begin)) cut'.first-is
+        distinct more (go-on-follows rest more)
+    ∙ items-back items (acc ++ [ it ]) cut'.second last cut'.second-is others
+    ∙ ap (λ all. inner_list_end all last) (append_assoc acc [ it ] items)
+
+all-items : (items : List Item) (text last : List ℕ)
+    → items_text items ≡ some text
+    → DistinctItems items
+    → items_from (text ++ 41 ∷ last) [] ≡ inner_list_end items last
+all-items [] text last is _ =
+    let empty : text ≡ [] = sym (cc only is) in
+    ap (λ it. items_from (it ++ 41 ∷ last) []) empty ∙ items_from-is (41 ∷ last) []
+all-items (it ∷ items) text last is (distinct, others) =
+    let cut =
+      parts (item_text it) (members item_text [ 32 ] false items) text
+        (sym (members-first item_text [ 32 ] it items) ∙ sym (items-are (it ∷ items)) ∙ is) in
+    let rest = cut.second ++ 41 ∷ last in
+    let whole : text ++ 41 ∷ last ≡ cut.first ++ rest =
+      ap (λ it. it ++ 41 ∷ last) cut.whole ∙ append_assoc cut.first cut.second (41 ∷ last) in
+    let begin =
+      entry-begins (cut.first ++ rest)
+        (starts-append begins cut.first rest (item-begins it cut.first cut.first-is)) in
+    let more = others-go items cut.second last cut.second-is in
+    ap (λ it. items_from it []) whole
+    ∙ items-step (cut.first ++ rest) cut.first rest it [] (not-empty (cut.first ++ rest) begin)
+        (no-space (cut.first ++ rest) begin) cut.first-is distinct more (go-on-follows rest more)
+    ∙ items-back items [ it ] cut.second last cut.second-is others
+
+inner_list-back : (it : InnerList) (text rest : List ℕ)
+    → inner_list_text it ≡ some text
+    → DistinctItems it.items
+    → Distinct it.params
+    → Follows rest
+    → item_or_inner_list (text ++ rest) ≡ some (ListEntry.InnerList it, rest)
+inner_list-back record { items = items; params = params } text rest is distinct distinct' follows =
+    let last = joined (some [ 41 ]) (parameters_text params) in
+    let cut = parts (some [ 40 ]) (joined (items_text items) last) text is in
+    let cut' = parts (items_text items) last cut.second cut.second-is in
+    let cut'' = parts (some [ 41 ]) (parameters_text params) cut'.second cut'.second-is in
+    let opened : cut.first ≡ [ 40 ] = sym (cc only cut.first-is) in
+    let closed : cut''.first ≡ [ 41 ] = sym (cc only cut''.first-is) in
+    let whole : text ++ rest ≡ 40 ∷ cut'.first ++ (41 ∷ cut''.second ++ rest) =
+      ap (λ it. it ++ rest)
+        (cut.whole ∙ ap (λ it. it ++ cut.second) opened ∙ ap (λ it. 40 ∷ it) cut'.whole)
+      ∙ ap (λ it. 40 ∷ it)
+          (append_assoc cut'.first cut'.second rest
+            ∙ ap (λ it. cut'.first ++ (it ++ rest))
+                (cut''.whole ∙ ap (λ it. it ++ cut''.second) closed)) in
+    ap item_or_inner_list whole
+    ∙ ap
+        (λ step. elim step [
+          | none ↦ none
+          | some (value, rest) ↦ some (ListEntry.InnerList value, rest)
+        ])
+        (items-start (cut'.first ++ (41 ∷ cut''.second ++ rest))
+          ∙ all-items items cut'.first (cut''.second ++ rest) cut'.first-is distinct
+          ∙ ap
+              (λ step.
+                and_then step
+                  λ params. some (record { items = items; params = params.0 }, params.1))
+              (all-parameters params cut''.second rest cut''.second-is distinct' follows))
+
+entry-back : (entry : ListEntry) (text rest : List ℕ)
+    → entry_text entry ≡ some text
+    → DistinctEntry entry
+    → Follows rest
+    → item_or_inner_list (text ++ rest) ≡ some (entry, rest)
+entry-back (ListEntry.InnerList it) text rest is (distinct, distinct') follows =
+    inner_list-back it text rest is distinct distinct' follows
+entry-back (ListEntry.Item it) text rest is distinct follows =
+    let input = text ++ rest in
+    ap
+      (λ t.
+        cond t
+          (elim (inner_list input) [
+            | none ↦ none
+            | some (value, rest) ↦ some (ListEntry.InnerList value, rest)
+          ])
+          (elim (item input) [
+            | none ↦ none
+            | some (value, rest) ↦ some (ListEntry.Item value, rest)
+          ]))
+      (no-open input (starts-append begins text rest (item-begins it text is)))
+    ∙ ap
+        (λ step. elim step [ none ↦ none | some (value, rest) ↦ some (ListEntry.Item value, rest) ])
+        (item-back it text rest is distinct follows)
+
+-- ---- Between members
+
+next-member :
+    (text : List ℕ) → starts begins_entry text ≡ true → after_member (44 ∷ 32 ∷ text) ≡ some text
+next-member text begin = λ j.
+    cond (((ap is_empty (no-ows text begin)) ∙ not-empty text begin) j) none
+      (some (no-ows text begin j))
+
+-- The rest of a list or dictionary is empty, or begins with `, `.
+comma-follows : {A : Type 0} (one : A → Option (List ℕ)) (items : List A) (text : List ℕ)
+    → members one [ 44, 32 ] false items ≡ some text
+    → Follows text
+unfolding Follows goes_on
+comma-follows one [] text is =
+    let empty : text ≡ [] =
+      let it = sym (members-none one [ 44, 32 ] false) ∙ is in sym (cc only it) in
+    ap (starts goes_on) empty
+comma-follows one (it ∷ items) text is =
+    let cut =
+      parts (some [ 44, 32 ]) (joined (one it) (members one [ 44, 32 ] false items)) text
+        (sym (members-next one [ 44, 32 ] it items) ∙ is) in
+    let comma : cut.first ≡ [ 44, 32 ] = sym (cc only cut.first-is) in
+    ap (starts goes_on) (cut.whole ∙ ap (λ it. it ++ cut.second) comma)
+
+-- ---- Lists
+
+-- `Rest` is what the loop does with the members after the first.
+list-first : (entry : ListEntry) (entries acc : List ListEntry) (text : List ℕ)
+    → members entry_text [ 44, 32 ] true (entry ∷ entries) ≡ some text
+    → DistinctEntry entry
+    → ((second : List ℕ)
+        → members entry_text [ 44, 32 ] false entries ≡ some second
+        → and_then (after_member second) (λ rest. list_from rest (acc ++ [ entry ]))
+          ≡ some (acc ++ entry ∷ entries, []))
+    → list_from text acc ≡ some (acc ++ entry ∷ entries, [])
+list-first entry entries acc text is distinct last =
+    let cut =
+      parts (entry_text entry) (members entry_text [ 44, 32 ] false entries) text
+        (sym (members-first entry_text [ 44, 32 ] entry entries) ∙ is) in
+    let begin =
+      starts-append begins_entry cut.first cut.second (entry-start entry cut.first cut.first-is) in
+    ap (λ it. list_from it acc) cut.whole
+    ∙ list_from-is (cut.first ++ cut.second) acc
+    ∙ (λ j. cond (not-empty (cut.first ++ cut.second) begin j) (some (acc, [])) (
+        and_then {A = List ListEntry × List ℕ}
+          (and_then
+            (entry-back entry cut.first cut.second cut.first-is distinct
+              (comma-follows entry_text entries cut.second cut.second-is) j)
+            λ it. some (acc ++ [ it.0 ], it.1))
+          λ next. and_then (after_member next.1) λ rest. list_from rest next.0))
+    ∙ last cut.second cut.second-is
+
+-- What comes after the first member
+record Next {A : Type 0} (one : A → Option (List ℕ)) (items : List A) (text : List ℕ) : Type 0 where
+  later : List ℕ
+  later-is : members one [ 44, 32 ] true items ≡ some later
+  text-is : text ≡ 44 ∷ 32 ∷ later
+
+next : {A : Type 0} (one : A → Option (List ℕ)) (it : A) (items : List A) (text : List ℕ)
+    → members one [ 44, 32 ] false (it ∷ items) ≡ some text
+    → Next one (it ∷ items) text
+next one it items text is =
+    let cut =
+      parts (some [ 44, 32 ]) (joined (one it) (members one [ 44, 32 ] false items)) text
+        (sym (members-next one [ 44, 32 ] it items) ∙ is) in
+    let comma : cut.first ≡ [ 44, 32 ] = sym (cc only cut.first-is) in
+    record {
+      later = cut.second;
+      later-is = members-first one [ 44, 32 ] it items ∙ cut.second-is;
+      text-is = cut.whole ∙ ap (λ it. it ++ cut.second) comma;
+    }
+
+nothing-after : {A : Type 0} (one : A → Option (List ℕ)) (text : List ℕ)
+    → members one [ 44, 32 ] false [] ≡ some text
+    → text ≡ []
+nothing-after one text is =
+    let it = sym (members-none one [ 44, 32 ] false) ∙ is in sym (cc only it)
+
+-- The first of some members begins the text.
+begins-first : {A : Type 0} (one : A → Option (List ℕ)) (it : A) (items : List A) (text : List ℕ)
+    → ((first : List ℕ) → one it ≡ some first → starts begins_entry first ≡ true)
+    → members one [ 44, 32 ] true (it ∷ items) ≡ some text
+    → starts begins_entry text ≡ true
+begins-first one it items text each is =
+    let cut =
+      parts (one it) (members one [ 44, 32 ] false items) text
+        (sym (members-first one [ 44, 32 ] it items) ∙ is) in
+    ap (starts begins_entry) cut.whole
+    ∙ starts-append begins_entry cut.first cut.second (each cut.first cut.first-is)
+
+list-back : (entry : ListEntry) (entries acc : List ListEntry) (text : List ℕ)
+    → members entry_text [ 44, 32 ] true (entry ∷ entries) ≡ some text
+    → DistinctEntry entry
+    → DistinctList entries
+    → list_from text acc ≡ some (acc ++ entry ∷ entries, [])
+list-back entry [] acc text is distinct _ =
+    list-first entry [] acc text is distinct λ second second-is.
+      ap (λ it. and_then (after_member it) λ rest. list_from rest (acc ++ [ entry ]))
+        (nothing-after entry_text second second-is)
+      ∙ list_from-is [] (acc ++ [ entry ])
+list-back entry (more ∷ entries) acc text is distinct (distinct', others) =
+    list-first entry (more ∷ entries) acc text is distinct λ second second-is.
+      let after = next entry_text more entries second second-is in
+      ap (λ it. and_then (after_member it) λ rest. list_from rest (acc ++ [ entry ])) after.text-is
+      ∙ ap (λ step. and_then step λ rest. list_from rest (acc ++ [ entry ]))
+          (next-member after.later
+            (begins-first entry_text more entries after.later (entry-start more) after.later-is))
+      ∙ list-back more entries (acc ++ [ entry ]) after.later after.later-is distinct' others
+      ∙ ap (λ it. some (it, [])) (append_assoc acc [ entry ] (more ∷ entries))
+
+-- ---- Dictionaries
+
+value-back : (entry : ListEntry) (text rest : List ℕ)
+    → member_value_text entry ≡ some text
+    → DistinctEntry entry
+    → Follows rest
+    → (dictionary_value (text ++ rest) ≡ some (entry, rest))
+      × (starts is_key (text ++ rest) ≡ false)
+value-back entry text rest is distinct follows = choose entry is distinct
+  where
+    with-equals : (entry : ListEntry)
+        → joined (some [ 61 ]) (entry_text entry) ≡ some text
+        → DistinctEntry entry
+        → (dictionary_value (text ++ rest) ≡ some (entry, rest))
+          × (starts is_key (text ++ rest) ≡ false)
+    with-equals entry is distinct =
+        let cut = parts (some [ 61 ]) (entry_text entry) text is in
+        let equals : cut.first ≡ [ 61 ] = sym (cc only cut.first-is) in
+        let whole : text ++ rest ≡ 61 ∷ cut.second ++ rest =
+          ap (λ it. it ++ rest) (cut.whole ∙ ap (λ it. it ++ cut.second) equals) in
+        (ap dictionary_value whole
+            ∙ entry-back entry cut.second rest cut.second-is distinct follows,
+          ap (starts is_key) whole)
+
+    without : (params : Parameters)
+        → parameters_text params ≡ some text
+        → Distinct params
+        → (dictionary_value (text ++ rest)
+            ≡ some (ListEntry.Item (record { bare_item = BareItem.Boolean true; params = params }),
+                rest))
+          × (starts is_key (text ++ rest) ≡ false)
+    without params is distinct =
+        let stop = parameters-stop params text rest is follows in
+        (ap
+              (λ t. cond t (item_or_inner_list (without_first (text ++ rest))) (
+                and_then (parameters (text ++ rest)) λ params.
+                  some
+                    (ListEntry.Item
+                        (record { bare_item = BareItem.Boolean true; params = params.0 }),
+                      params.1)))
+              stop.no_equals
+            ∙ ap
+                (λ step. and_then step λ params.
+                  some
+                    (ListEntry.Item
+                        (record { bare_item = BareItem.Boolean true; params = params.0 }),
+                      params.1))
+                (all-parameters params text rest is distinct follows),
+          no-key (text ++ rest) stop)
+
+    choose : (entry : ListEntry)
+        → member_value_text entry ≡ some text
+        → DistinctEntry entry
+        → (dictionary_value (text ++ rest) ≡ some (entry, rest))
+          × (starts is_key (text ++ rest) ≡ false)
+    choose (ListEntry.InnerList it) is distinct = with-equals (ListEntry.InnerList it) is distinct
+    choose (ListEntry.Item record { bare_item = value; params = params }) is distinct = go value is
+      where
+        same : BareItem → ListEntry
+        same value = ListEntry.Item (record { bare_item = value; params = params })
+
+        go : (value : BareItem)
+            → member_value_text (ListEntry.Item (record { bare_item = value; params = params }))
+              ≡ some text
+            → (dictionary_value (text ++ rest)
+                ≡ some (ListEntry.Item (record { bare_item = value; params = params }), rest))
+              × (starts is_key (text ++ rest) ≡ false)
+        go (BareItem.Boolean true) is = without params is distinct
+        go (BareItem.Boolean false) is = with-equals (same (BareItem.Boolean false)) is distinct
+        go (BareItem.Integer value) is = with-equals (same (BareItem.Integer value)) is distinct
+        go (BareItem.Decimal value) is = with-equals (same (BareItem.Decimal value)) is distinct
+        go (BareItem.String value) is = with-equals (same (BareItem.String value)) is distinct
+        go (BareItem.Token value) is = with-equals (same (BareItem.Token value)) is distinct
+        go (BareItem.ByteSequence value) is =
+            with-equals (same (BareItem.ByteSequence value)) is distinct
+        go (BareItem.Date value) is = with-equals (same (BareItem.Date value)) is distinct
+        go (BareItem.DisplayString value) is =
+            with-equals (same (BareItem.DisplayString value)) is distinct
+
+member-start : (member : List ℕ × ListEntry) (text : List ℕ)
+    → member_text member ≡ some text
+    → starts begins_entry text ≡ true
+member-start (name, entry) text is =
+    let cut = parts (key_text name) (member_value_text entry) text is in
+    ap (starts begins_entry) cut.whole
+    ∙ starts-append begins_entry cut.first cut.second
+        (entry-begins cut.first (key-begins name cut.first cut.first-is))
+
+dictionary-first : (name : List ℕ) (entry : ListEntry) (others acc : Dictionary) (text : List ℕ)
+    → members member_text [ 44, 32 ] true ((name, entry) ∷ others) ≡ some text
+    → DistinctEntry entry
+    → Distinct (acc ++ (name, entry) ∷ others)
+    → ((second : List ℕ)
+        → members member_text [ 44, 32 ] false others ≡ some second
+        → and_then (after_member second) (λ rest. dictionary_from rest (acc ++ [ (name, entry) ]))
+          ≡ some (acc ++ (name, entry) ∷ others, []))
+    → dictionary_from text acc ≡ some (acc ++ (name, entry) ∷ others, [])
+dictionary-first name entry others acc text is distinct distinct' last =
+    let cut =
+      parts (member_text (name, entry)) (members member_text [ 44, 32 ] false others) text
+        (sym (members-first member_text [ 44, 32 ] (name, entry) others) ∙ is) in
+    let cut' = parts (key_text name) (member_value_text entry) cut.first cut.first-is in
+    let after = cut'.second ++ cut.second in
+    let whole : text ≡ cut'.first ++ after =
+      cut.whole
+      ∙ ap (λ it. it ++ cut.second) cut'.whole
+      ∙ append_assoc cut'.first cut'.second cut.second in
+    let begin =
+      entry-begins (cut'.first ++ after)
+        (starts-append begins cut'.first after (key-begins name cut'.first cut'.first-is)) in
+    let valued =
+      value-back entry cut'.second cut.second cut'.second-is distinct
+        (comma-follows member_text others cut.second cut.second-is) in
+    ap (λ it. dictionary_from it acc) whole
+    ∙ dictionary_from-is (cut'.first ++ after) acc
+    ∙ (λ j. cond (not-empty (cut'.first ++ after) begin j) (some (acc, [])) (
+        and_then {A = Dictionary × List ℕ}
+          (and_then (key-back name cut'.first after cut'.first-is valued.1 j)
+            λ key. and_then (dictionary_value key.1) λ value. some (put key.0 value.0 acc, value.1))
+          λ next. and_then (after_member next.1) λ rest. dictionary_from rest next.0))
+    ∙ ap
+        (λ step.
+          and_then {A = Dictionary × List ℕ}
+            (and_then step λ value. some (put name value.0 acc, value.1))
+            λ next. and_then (after_member next.1) λ rest. dictionary_from rest next.0)
+        valued.0
+    ∙ ap (λ it. and_then (after_member cut.second) λ rest. dictionary_from rest it)
+        (put-last acc others name entry distinct')
+    ∙ last cut.second cut.second-is
+
+dictionary-back : (name : List ℕ) (entry : ListEntry) (others acc : Dictionary) (text : List ℕ)
+    → members member_text [ 44, 32 ] true ((name, entry) ∷ others) ≡ some text
+    → DistinctEntry entry
+    → DistinctValues others
+    → Distinct (acc ++ (name, entry) ∷ others)
+    → dictionary_from text acc ≡ some (acc ++ (name, entry) ∷ others, [])
+dictionary-back name entry [] acc text is distinct _ distinct' =
+    dictionary-first name entry [] acc text is distinct distinct' λ second second-is.
+      ap (λ it. and_then (after_member it) λ rest. dictionary_from rest (acc ++ [ (name, entry) ]))
+        (nothing-after member_text second second-is)
+      ∙ dictionary_from-is [] (acc ++ [ (name, entry) ])
+dictionary-back name entry ((name', more) ∷ others) acc text is distinct (value, values) distinct' =
+    dictionary-first name entry ((name', more) ∷ others) acc text is distinct distinct'
+      λ second second-is.
+        let after = next member_text (name', more) others second second-is in
+        ap
+          (λ it. and_then (after_member it) λ rest. dictionary_from rest (acc ++ [ (name, entry) ]))
+          after.text-is
+        ∙ ap (λ step. and_then step λ rest. dictionary_from rest (acc ++ [ (name, entry) ]))
+            (next-member after.later (
+              begins-first member_text (name', more) others after.later (member-start (name', more))
+                after.later-is))
+        ∙ dictionary-back name' more others (acc ++ [ (name, entry) ]) after.later after.later-is
+            value values
+            (subst Distinct (sym (append_assoc acc [ (name, entry) ] ((name', more) ∷ others)))
+              distinct')
+        ∙ ap (λ it. some (it, [])) (append_assoc acc [ (name, entry) ] ((name', more) ∷ others))
+
+-- ---- Whole fields
+
+nothing-follows : Follows []
+unfolding Follows
+nothing-follows = refl
+
+ascii-text : (step : Option (List ℕ)) (text : List ℕ)
+    → step ≡ some text
+    → IsAscii step
+    → all is_ascii text ≡ true
+ascii-text _ _ is ascii = subst IsAscii is ascii
+
+pub item-round-trip : (it : Item) (text : List ℕ)
+    → item_text it ≡ some text
+    → DistinctItem it
+    → parse item text ≡ some it
+item-round-trip it text is distinct =
+    let begin = entry-begins text (item-begins it text is) in
+    (λ j.
+      cond (ascii-text (item_text it) text is (item-ascii it) j)
+        (and_then (item ((no-space text begin ∙ sym (append-nil text)) j))
+          λ output. cond (is_empty (skip_sp output.1)) (some output.0) none)
+        none)
+    ∙ ap (λ step. and_then step λ output. cond (is_empty (skip_sp output.1)) (some output.0) none)
+        (item-back it text [] is distinct nothing-follows)
+
+-- For an algorithm that reads the whole text
+whole-field : {A : Type 0} (algorithm : List ℕ → Parsed A) (text : List ℕ) (value : A)
+    → all is_ascii text ≡ true
+    → skip_sp text ≡ text
+    → algorithm text ≡ some (value, [])
+    → parse algorithm text ≡ some value
+whole-field algorithm text value ascii start is =
+    (λ j.
+      cond (ascii j)
+        (and_then (algorithm (start j))
+          λ output. cond (is_empty (skip_sp output.1)) (some output.0) none)
+        none)
+    ∙ ap (λ step. and_then step λ output. cond (is_empty (skip_sp output.1)) (some output.0) none)
+        is
+
+pub list-round-trip : (entries : List ListEntry) (text : List ℕ)
+    → list_text entries ≡ some text
+    → DistinctList entries
+    → parse list text ≡ some entries
+list-round-trip [] text is _ =
+    let empty : text ≡ [] = sym (cc only is) in
+    ap (parse list) empty ∙ whole-field list [] [] refl refl (list-start [] ∙ list_from-is [] [])
+list-round-trip (entry ∷ entries) text is (distinct, others) =
+    let all_are = sym (list-are (entry ∷ entries)) ∙ is in
+    let begin = begins-first entry_text entry entries text (entry-start entry) all_are in
+    whole-field list text (entry ∷ entries) (ascii-text _ text is (list-ascii (entry ∷ entries)))
+      (no-space text begin)
+      (list-start text ∙ list-back entry entries [] text all_are distinct others)
+
+pub dictionary-round-trip : (members : Dictionary) (text : List ℕ)
+    → dictionary_text members ≡ some text
+    → DistinctDictionary members
+    → parse dictionary text ≡ some members
+dictionary-round-trip [] text is _ =
+    let empty : text ≡ [] = sym (cc only is) in
+    ap (parse dictionary) empty
+    ∙ whole-field dictionary [] [] refl refl (dictionary-start [] ∙ dictionary_from-is [] [])
+dictionary-round-trip ((name, entry) ∷ others) text is (distinct, (value, values)) =
+    let all_are = sym (dictionary-are ((name, entry) ∷ others)) ∙ is in
+    let begin =
+      begins-first member_text (name, entry) others text (member-start (name, entry)) all_are in
+    whole-field dictionary text ((name, entry) ∷ others)
+      (ascii-text _ text is (dictionary-ascii ((name, entry) ∷ others))) (no-space text begin)
+      (dictionary-start text
+        ∙ dictionary-back name entry others [] text all_are value values distinct)

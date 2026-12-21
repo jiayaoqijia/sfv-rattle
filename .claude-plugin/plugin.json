@@ -1,0 +1,12 @@
+{
+  "name": "sfv-rattle",
+  "version": "0.1.0",
+  "description": "Use sfv-rattle, Structured Field Values for HTTP (RFC 9651) for Rattle: Items, Lists and Dictionaries, parsed and serialized exactly as the RFC's algorithms do, proved.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/sfv-rattle",
+  "repository": "https://github.com/jiayaoqijia/sfv-rattle"
+}

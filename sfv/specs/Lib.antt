@@ -1,0 +1,28 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the contracts mean. `Parsing` and `Serializing` follow RFC 9651, and use the other files up to `Rounding`.
+
+mod specs where
+
+pub mod Base64
+pub mod Characters
+pub mod Common
+pub mod Distinct
+pub mod Examples
+-- A reader of the contracts can skip `Laws`.
+pub mod Laws
+pub mod Parsing
+pub mod Places
+pub mod Rounding
+pub mod Serializing
+
+pub from Rattle.core.specs.Numbers.Decimal use of_natural, value_after
+pub from Rattle.sfv.specs.Base64 use *
+pub from Rattle.sfv.specs.Characters use *
+pub from Rattle.sfv.specs.Common use *
+pub from Rattle.sfv.specs.Distinct use *
+pub from Rattle.sfv.specs.Parsing use *
+pub from Rattle.sfv.specs.Places use *
+pub from Rattle.sfv.specs.Rounding use *
+pub from Rattle.sfv.specs.Serializing use *

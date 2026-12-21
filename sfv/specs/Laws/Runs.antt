@@ -1,0 +1,87 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Runs of characters. Most of these laws are from semver-rattle, by the same authors.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.sfv.specs.Common use all, behind, front, starts
+from native.List use drop, drop_left, drop_of_length-le, get_elem?, length, take, take_left
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub all-both : (is : ℕ → Bool) (xs ys : List ℕ) → all is (xs ++ ys) ≡ (all is xs && all is ys)
+all-both _ [] _ = refl
+all-both is (x ∷ xs) ys = grind only (all-both is xs ys)
+
+pub all-implies : (is other : ℕ → Bool) (xs : List ℕ)
+    → ((c : ℕ) → is c ≡ true → other c ≡ true)
+    → all is xs ≡ true
+    → all other xs ≡ true
+all-implies _ _ [] _ _ = refl
+all-implies is other (x ∷ xs) implies h = grind only (implies x, all-implies is other xs implies, h)
+
+mod _ (is : ℕ → Bool) where
+  pub front-behind : (text : List ℕ) → front is text ++ behind is text ≡ text
+  front-behind [] = refl
+  front-behind (c ∷ rest) = grind only (front-behind rest)
+
+  pub front-all : (text : List ℕ) → all is (front is text) ≡ true
+  front-all [] = refl
+  front-all (c ∷ rest) = grind only (front-all rest)
+
+  pub behind-starts : (text : List ℕ) → starts is (behind is text) ≡ false
+  behind-starts [] = refl
+  behind-starts (c ∷ rest) = grind only (behind-starts rest)
+
+  pub front-stops : (text : List ℕ) → starts is text ≡ false → front is text ≡ []
+  front-stops [] _ = refl
+  front-stops (c ∷ rest) h = rw h refl
+
+  pub behind-stops : (text : List ℕ) → starts is text ≡ false → behind is text ≡ text
+  behind-stops [] _ = refl
+  behind-stops (c ∷ rest) h = rw h refl
+
+  pub front-joined :
+      (run rest : List ℕ) → all is run ≡ true → front is (run ++ rest) ≡ run ++ front is rest
+  front-joined [] _ _ = refl
+  front-joined (c ∷ run) rest h = grind only (h, front-joined run rest)
+
+  pub behind-joined :
+      (run rest : List ℕ) → all is run ≡ true → behind is (run ++ rest) ≡ behind is rest
+  behind-joined [] _ _ = refl
+  behind-joined (c ∷ run) rest h = grind only (h, behind-joined run rest)
+
+  -- Where the run ends, the text can be cut in two.
+  pub take-front : (text : List ℕ) → take (length (front is text)) text ≡ front is text
+  take-front text =
+      ap (take (length (front is text))) (sym (front-behind text))
+      ∙ take_left (front is text) (behind is text)
+
+  pub drop-front : (text : List ℕ) → drop (length (front is text)) text ≡ behind is text
+  drop-front text =
+      ap (drop (length (front is text))) (sym (front-behind text))
+      ∙ drop_left (front is text) (behind is text)
+
+  -- ---- For a loop that counts the run
+
+  pub run-next : (text : List ℕ) (i c : ℕ)
+      → get_elem? text i ≡ some c
+      → is c ≡ true
+      → length (front is (drop i text)) ≡ suc (length (front is (drop (i + 1) text)))
+  run-next text i c at here =
+      ap (λ it. length (front is it)) (drop_next text i at)
+      ∙ ap (λ it. length (cond it (c ∷ front is (drop (i + 1) text)) [])) here
+
+  pub run-stop : (text : List ℕ) (i c : ℕ)
+      → get_elem? text i ≡ some c
+      → is c ≡ false
+      → length (front is (drop i text)) ≡ 0
+  run-stop text i c at here =
+      ap (λ it. length (front is it)) (drop_next text i at)
+      ∙ ap (λ it. length (cond it (c ∷ front is (drop (i + 1) text)) [])) here
+
+  pub run-ends : (text : List ℕ) (i : ℕ) → length text ≤ i → length (front is (drop i text)) ≡ 0
+  run-ends text i past = ap (λ it. length (front is it)) (drop_of_length-le text {i = i} past)

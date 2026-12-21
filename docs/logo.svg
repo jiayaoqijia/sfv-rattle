@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="sfv-rattle: two keys with values, the second a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 34 H16 V94 H26"/>
+    <path d="M102 34 H112 V94 H102"/>
+  </g>
+  <circle cx="37" cy="47" r="7" fill="#7fa7ff"/>
+  <circle cx="37" cy="80" r="7" fill="#7fa7ff"/>
+  <g fill="none" stroke="#7fa7ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M52 43 H61"/>
+    <path d="M52 51 H61"/>
+    <path d="M52 76 H61"/>
+    <path d="M52 84 H61"/>
+  </g>
+  <path d="M74 47 H94" fill="none" stroke="#7fa7ff" stroke-width="12" stroke-linecap="round"/>
+  <path d="M72 80 L80 88 L96 70" fill="none" stroke="#5fe3a1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

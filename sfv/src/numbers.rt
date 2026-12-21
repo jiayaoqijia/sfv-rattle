@@ -1,0 +1,130 @@
+// Copyright 2026 The sfv-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Integers, Decimals and Dates.
+
+use crate::characters::is_digit;
+use crate::{BareItem, Decimal};
+
+ghost { from RattleIntegers.Integer use pos, negsuc, ◌*ℤ◌ };
+
+/// `10^15`: an Integer has at most 15 digits. A Decimal has at most 12 and then 3, so its thousandths have 15 too.
+const LIMIT: u64 = 1_000_000_000_000_000;
+
+/// The digits at the start, as a number, and how many there are. It counts at most 16.
+#[inline]
+fn digits(text: &[u8]) -> (u64, usize)
+    ensures count { result.1 ≡ min 16 (length (specs.front specs.is_digit text.now)) }
+    ensures value { result.0 ≡ specs.value_after 0 (take result.1 text.now) }
+    ensures small { result.0 < 10 ^ result.1 }
+{
+    let mut value: u64 = 0;
+    let mut i = 0;
+    while i < 16 && i < text.len() && is_digit(text[i]) {
+        value = value * 10 + (text[i] - b'0') as u64;
+        i += 1;
+    }
+    (value, i)
+}
+
+/// RFC 9651, section 4.2.4: Parsing an Integer or Decimal.
+pub(crate) fn number(text: &[u8]) -> Option<(BareItem, &[u8])>
+    ensures { specs.seen result ≡ specs.number text.now }
+{
+    if text.len() > 0 && text[0] == b'-' { unsigned(text.split_at(1).1, -1) } else { unsigned(text, 1) }
+}
+
+fn unsigned(text: &[u8], sign: i64) -> Option<(BareItem, &[u8])>
+    requires { sign ≡ negsuc 0 ⊎ sign ≡ pos 1 }
+    ensures { specs.seen result ≡ specs.unsigned_number sign text.now }
+{
+    let (whole, before) = digits(text);
+    if before == 0 || before > 15 {
+        return None;
+    }
+    let rest = text.split_at(before).1;
+    if rest.len() == 0 || rest[0] != b'.' {
+        return Some((BareItem::Integer(sign * whole as i64), rest));
+    }
+    if before > 12 {
+        return None;
+    }
+    let decimals = rest.split_at(1).1;
+    let (part, after) = digits(decimals);
+    if after == 0 || after > 3 {
+        return None;
+    }
+    let part = if after == 1 {
+        part * 100
+    } else if after == 2 {
+        part * 10
+    } else {
+        part
+    };
+    let thousandths = sign * (whole * 1000 + part) as i64;
+    Some((BareItem::Decimal(Decimal { thousandths }), decimals.split_at(after).1))
+}
+
+/// RFC 9651, section 4.2.9: Parsing a Date. It begins after the `@`.
+#[inline]
+pub(crate) fn date(text: &[u8]) -> Option<(BareItem, &[u8])>
+    ensures { specs.seen result ≡ specs.date (64 ∷ text.now) }
+{
+    match number(text)? {
+        (BareItem::Integer(seconds), rest) => Some((BareItem::Date(seconds), rest)),
+        _ => None,
+    }
+}
+
+const POWERS: [u64; 16] = [
+    1,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+    1_000_000_000,
+    10_000_000_000,
+    100_000_000_000,
+    1_000_000_000_000,
+    10_000_000_000_000,
+    100_000_000_000_000,
+    1_000_000_000_000_000,
+];
+
+impl Decimal {
+    /// `value / 10^places`, rounded to three digits after the point: to the nearest value, or to the even one of two
+    /// that are as near. RFC 9651 asks for this before a decimal with more digits is serialized.
+    ///
+    /// There is no result if it would have more than 12 digits before the point.
+    pub fn rounded(value: i64, places: u32) -> Option<Decimal>
+        requires { places ≤ 18 }
+        ensures { specs.thousandths_of result ≡ specs.rounded value places }
+    {
+        let magnitude = value.unsigned_abs();
+        let nearest = if places <= 3 {
+            if magnitude >= LIMIT {
+                return None;
+            }
+            magnitude * POWERS[(3 - places) as usize]
+        } else {
+            let d = POWERS[(places - 3) as usize];
+            let (q, r) = (magnitude / d, magnitude % d);
+            if 2 * r < d {
+                q
+            } else if 2 * r > d {
+                q + 1
+            } else {
+                q + q % 2
+            }
+        };
+        if nearest >= LIMIT {
+            return None;
+        }
+        let nearest = nearest as i64;
+        Some(Decimal { thousandths: if value < 0 { -nearest } else { nearest } })
+    }
+}

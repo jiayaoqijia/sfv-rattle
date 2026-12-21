@@ -1,0 +1,337 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Whatever a serializer gives, its characters are ASCII.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Lemmas.Text.Str use test_out
+from Rattle.core.specs.Numbers.Decimal use digits_within, of_natural
+from Rattle.core.specs.Text.Str use is_utf8
+use Rattle.core.specs.Text.Utf8 as Utf8
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar
+from Rattle.sfv.specs.Base64 use encode, symbol
+from Rattle.sfv.specs.Characters use
+    is_ascii, is_digit, is_key, is_printable, is_token, starts_key, starts_token
+from Rattle.sfv.specs.Common use all, and_then, magnitude, starts
+from Rattle.sfv.specs.Laws.Runs use all-both, all-implies
+from Rattle.sfv.specs.Parsing use Dictionary, Parameters
+from Rattle.sfv.specs.Serializing use
+    bare_item_text, boolean_text, byte_sequence_text, date_text, decimal_text, dictionary_text,
+    display_string_text, entry_text, escaped, fraction_text, hex_digit, inner_list_text,
+    integer_text, is_byte, item_text, items_text, joined, key_text, list_text, member_text,
+    member_value_text, parameter_value_text, parameters_text, percent_encoded, sign_text,
+    string_text, token_text
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub IsAscii : Option (List ℕ) → Type 0
+IsAscii none = Unit {0}
+IsAscii (some text) = all is_ascii text ≡ true
+
+pub both : (one two : List ℕ)
+    → all is_ascii one ≡ true
+    → all is_ascii two ≡ true
+    → all is_ascii (one ++ two) ≡ true
+both one two is is' = all-both is_ascii one two ∙ λ j. is j && is' j
+
+joined-ascii : (one two : Option (List ℕ)) → IsAscii one → IsAscii two → IsAscii (joined one two)
+joined-ascii none _ _ _ = tt
+joined-ascii (some _) none _ _ = tt
+joined-ascii (some one) (some two) is is' = both one two is is'
+
+if-ascii : (test : Bool) (text : List ℕ)
+    → (test ≡ true → all is_ascii text ≡ true)
+    → IsAscii (cond test (some text) none)
+if-ascii true _ is = is refl
+if-ascii false _ _ = tt
+
+-- ---- Bare items
+
+small : (c : ℕ) → c < 128 → all is_ascii [ c ] ≡ true
+small c below = grind only below
+
+digits_within-ascii : (fuel n : ℕ) → n < 10 ^ suc fuel → all is_ascii (digits_within fuel n) ≡ true
+digits_within-ascii zero n below = small (48 + n) (omega only below)
+digits_within-ascii (suc fuel) n below =
+    both (cond (ltb n 10) [] (digits_within fuel (n / 10))) [ 48 + n % 10 ]
+      (go (ltb n 10) (digits_within-ascii fuel (n / 10) (omega only (below, power fuel))))
+      (small (48 + n % 10) omega)
+  where
+    power : (fuel : ℕ) → 10 ^ suc (suc fuel) ≡ 10 ^ suc fuel * 10
+    power fuel = omega
+
+    go : (short : Bool)
+        → all is_ascii (digits_within fuel (n / 10)) ≡ true
+        → all is_ascii (cond short [] (digits_within fuel (n / 10))) ≡ true
+    go true _ = refl
+    go false is = is
+
+grows : (n : ℕ) → n < 10 ^ suc n
+grows zero = omega
+grows (suc n) = omega only (grows n, step n)
+  where
+    step : (n : ℕ) → 10 ^ suc (suc n) ≡ 10 ^ suc n * 10
+    step n = omega
+
+natural-ascii : (n : ℕ) → all is_ascii (of_natural n) ≡ true
+natural-ascii n = digits_within-ascii n n (grows n)
+
+sign-ascii : (value : ℤ) → all is_ascii (sign_text value) ≡ true
+sign-ascii (pos _) = refl
+sign-ascii (negsuc _) = refl
+
+integer-ascii : (value : ℤ) → IsAscii (integer_text value)
+integer-ascii value = if-ascii (ltb (magnitude value) (10 ^ 15)) _ λ _.
+    both (sign_text value) (of_natural (magnitude value)) (sign-ascii value)
+      (natural-ascii (magnitude value))
+
+fraction-ascii : (n : ℕ) → n < 1000 → all is_ascii (fraction_text n) ≡ true
+fraction-ascii n below = go (eqb (n % 100) 0) (eqb (n % 10) 0)
+  where
+    first : (48 + n / 100) < 128
+    first = omega only below
+
+    go : (one two : Bool)
+        → all is_ascii (
+            cond one [ 48 + n / 100 ] (
+              cond two
+                [ 48 + n / 100, 48 + n / 10 % 10 ]
+                [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ]))
+          ≡ true
+    go true _ = small (48 + n / 100) first
+    go false true =
+        both [ 48 + n / 100 ] [ 48 + n / 10 % 10 ] (small (48 + n / 100) first)
+          (small (48 + n / 10 % 10) omega)
+    go false false =
+        both [ 48 + n / 100 ] [ 48 + n / 10 % 10, 48 + n % 10 ] (small (48 + n / 100) first) (
+          both [ 48 + n / 10 % 10 ] [ 48 + n % 10 ] (small (48 + n / 10 % 10) omega)
+            (small (48 + n % 10) omega))
+
+decimal-ascii : (value : ℤ) → IsAscii (decimal_text value)
+decimal-ascii value = if-ascii (ltb (magnitude value) (10 ^ 15)) _ λ _.
+    both (sign_text value ++ of_natural (magnitude value / 1000) ++ [ 46 ])
+      (fraction_text (magnitude value % 1000))
+      (both (sign_text value ++ of_natural (magnitude value / 1000)) [ 46 ]
+        (both (sign_text value) (of_natural (magnitude value / 1000)) (sign-ascii value)
+          (natural-ascii (magnitude value / 1000)))
+        refl)
+      (fraction-ascii (magnitude value % 1000) omega)
+
+escaped-ascii : (text : List ℕ) → all is_printable text ≡ true → all is_ascii (escaped text) ≡ true
+escaped-ascii [] _ = refl
+escaped-ascii (c ∷ rest) printable =
+    let here : is_ascii c ≡ true = grind only printable in
+    let later =
+      escaped-ascii rest let it : all is_printable rest ≡ true = grind only printable in it in
+    go (eqb c 92 || eqb c 34) (grind only (here, later))
+  where
+    go : (test : Bool)
+        → all is_ascii (c ∷ escaped rest) ≡ true
+        → all is_ascii (cond test (92 ∷ c ∷ escaped rest) (c ∷ escaped rest)) ≡ true
+    go true is = is
+    go false is = is
+
+hex-ascii : (n : ℕ) → n < 16 → is_ascii (hex_digit n) ≡ true
+hex-ascii n below = go (ltb n 10)
+  where
+    go : (test : Bool) → is_ascii (cond test (48 + n) (87 + n)) ≡ true
+    go true = grind only below
+    go false = grind only below
+
+percent-ascii :
+    (text : List ℕ) → all is_byte text ≡ true → all is_ascii (percent_encoded text) ≡ true
+percent-ascii [] _ = refl
+percent-ascii (byte ∷ rest) small_all =
+    let below : byte < 256 = grind only small_all in
+    let later = percent-ascii rest let it : all is_byte rest ≡ true = grind only small_all in it in
+    let one = hex-ascii (byte / 16) (omega only below) in
+    let two = hex-ascii (byte % 16) omega in
+    go (eqb byte 37 || eqb byte 34) (is_printable byte) refl later (grind only (one, two, later))
+  where
+    coded : List ℕ
+    coded = 37 ∷ hex_digit (byte / 16) ∷ hex_digit (byte % 16) ∷ percent_encoded rest
+
+    go : (special printable : Bool)
+        → is_printable byte ≡ printable
+        → all is_ascii (percent_encoded rest) ≡ true
+        → all is_ascii coded ≡ true
+        → all is_ascii (cond special coded (cond printable (byte ∷ percent_encoded rest) coded))
+          ≡ true
+    go true _ _ _ is = is
+    go false false _ _ is = is
+    go false true printable later _ =
+        let here : is_ascii byte ≡ true = grind only printable in grind only (here, later)
+
+symbol-ascii : (v : ℕ) → is_ascii (symbol v) ≡ true
+symbol-ascii v = grind
+
+encode-ascii : (bytes : List ℕ) → all is_ascii (encode bytes) ≡ true
+encode-ascii [] = refl
+encode-ascii [ x ] = grind only (symbol-ascii (x / 4), symbol-ascii (x % 4 * 16))
+encode-ascii [ x, y ] =
+    grind only (symbol-ascii (x / 4), symbol-ascii (x % 4 * 16 + y / 16), symbol-ascii (y % 16 * 4))
+encode-ascii (x ∷ y ∷ z ∷ rest) = grind only (symbol-ascii (x / 4),
+    symbol-ascii (x % 4 * 16 + y / 16), symbol-ascii (y % 16 * 4 + z / 64), symbol-ascii (z % 64),
+    encode-ascii rest)
+
+token-ascii : (value : List ℕ) → IsAscii (token_text value)
+token-ascii value =
+    if-ascii (starts starts_token value && all is_token value) value
+      λ is. all-implies is_token is_ascii value (λ c is. grind only is) (grind only is)
+
+key-ascii : (value : List ℕ) → IsAscii (key_text value)
+key-ascii value =
+    if-ascii (starts starts_key value && all is_key value) value
+      λ is. all-implies is_key is_ascii value (λ c is. grind only is) (grind only is)
+
+byte : (c : ℕ) → c < 256 → all is_byte [ c ] ≡ true
+byte c below = grind only below
+
+scalar_small : (c : ℕ) → IsScalar c → c < 1114112
+scalar_small c is = grind only is
+
+character-bytes : (c : ℕ) → c < 1114112 → all is_byte (Utf8.encode c) ≡ true
+character-bytes c below = go (ltb c 128) (ltb c 2048) (ltb c 65536) refl refl refl
+  where
+    go : (one two three : Bool)
+        → ltb c 128 ≡ one
+        → ltb c 2048 ≡ two
+        → ltb c 65536 ≡ three
+        → all is_byte (
+            cond one [ c ] (
+              cond two [ 192 + c / 64, 128 + c % 64 ] (
+                cond three
+                  [ 224 + c / 4096, 128 + c / 64 % 64, 128 + c % 64 ]
+                  [ 240 + c / 262144, 128 + c / 4096 % 64, 128 + c / 64 % 64, 128 + c % 64 ])))
+          ≡ true
+    go true _ _ is _ _ = grind only is
+    go false true _ _ is _ = grind only (is,
+        byte (192 + c / 64) (omega only let it : c < 2048 = grind only is in it),
+        byte (128 + c % 64) omega)
+    go false false true _ _ is =
+        grind only (byte (224 + c / 4096) (omega only let it : c < 65536 = grind only is in it),
+          byte (128 + c / 64 % 64) omega, byte (128 + c % 64) omega)
+    go false false false _ _ _ = grind only (byte (240 + c / 262144) (omega only below),
+        byte (128 + c / 4096 % 64) omega, byte (128 + c / 64 % 64) omega, byte (128 + c % 64) omega)
+
+pub utf8-bytes : (text : List ℕ) → is_utf8 text ≡ true → all is_byte text ≡ true
+utf8-bytes text is = let it = test_out text is in ap (all is_byte) it.2 ∙ each it.0 it.1
+  where
+    each : (characters : List ℕ)
+        → AreScalars characters
+        → all is_byte (Utf8.encode_all characters) ≡ true
+    each [] _ = refl
+    each (c ∷ rest) (scalar, scalars) =
+        all-both is_byte (Utf8.encode c) (Utf8.encode_all rest) ∙ λ j.
+        character-bytes c (scalar_small c scalar) j && each rest scalars j
+
+bare_item-ascii : (value : BareItem) → IsAscii (bare_item_text value)
+bare_item-ascii (BareItem.Integer value) = integer-ascii value
+bare_item-ascii (BareItem.Decimal value) = decimal-ascii value.thousandths
+bare_item-ascii (BareItem.String value) =
+    if-ascii (all is_printable value) _
+      λ is. both (escaped value) [ 34 ] (escaped-ascii value is) refl
+bare_item-ascii (BareItem.Token value) = token-ascii value
+bare_item-ascii (BareItem.ByteSequence value) =
+    if-ascii (all is_byte value) _ λ _. both (encode value) [ 58 ] (encode-ascii value) refl
+bare_item-ascii (BareItem.Boolean true) = refl
+bare_item-ascii (BareItem.Boolean false) = refl
+bare_item-ascii (BareItem.Date value) = go (integer_text value) (integer-ascii value)
+  where
+    go : (step : Option (List ℕ)) → IsAscii step → IsAscii (and_then step λ text. some (64 ∷ text))
+    go none _ = tt
+    go (some _) is = is
+bare_item-ascii (BareItem.DisplayString value) =
+    if-ascii (is_utf8 value) _
+      λ is. both (percent_encoded value) [ 34 ] (percent-ascii value (utf8-bytes value is)) refl
+
+-- ---- Items, lists and dictionaries
+
+parameter_value-ascii : (value : BareItem) → IsAscii (parameter_value_text value)
+parameter_value-ascii (BareItem.Boolean true) = refl
+parameter_value-ascii (BareItem.Boolean false) = refl
+parameter_value-ascii (BareItem.Integer value) =
+    joined-ascii (some [ 61 ]) _ refl (bare_item-ascii (BareItem.Integer value))
+parameter_value-ascii (BareItem.Decimal value) =
+    joined-ascii (some [ 61 ]) _ refl (bare_item-ascii (BareItem.Decimal value))
+parameter_value-ascii (BareItem.String value) =
+    joined-ascii (some [ 61 ]) _ refl (bare_item-ascii (BareItem.String value))
+parameter_value-ascii (BareItem.Token value) =
+    joined-ascii (some [ 61 ]) _ refl (bare_item-ascii (BareItem.Token value))
+parameter_value-ascii (BareItem.ByteSequence value) =
+    joined-ascii (some [ 61 ]) _ refl (bare_item-ascii (BareItem.ByteSequence value))
+parameter_value-ascii (BareItem.Date value) =
+    joined-ascii (some [ 61 ]) _ refl (bare_item-ascii (BareItem.Date value))
+parameter_value-ascii (BareItem.DisplayString value) =
+    joined-ascii (some [ 61 ]) _ refl (bare_item-ascii (BareItem.DisplayString value))
+
+parameters-ascii : (params : Parameters) → IsAscii (parameters_text params)
+parameters-ascii [] = refl
+parameters-ascii ((key, value) ∷ rest) = joined-ascii (some [ 59 ]) _ refl (
+    joined-ascii (key_text key) _ (key-ascii key) (
+      joined-ascii (parameter_value_text value) _ (parameter_value-ascii value)
+        (parameters-ascii rest)))
+
+pub item-ascii : (it : Item) → IsAscii (item_text it)
+item-ascii it =
+    joined-ascii (bare_item_text it.bare_item) _ (bare_item-ascii it.bare_item)
+      (parameters-ascii it.params)
+
+items-ascii : (items : List Item) → IsAscii (items_text items)
+items-ascii [] = refl
+items-ascii [ it ] = item-ascii it
+items-ascii (it ∷ more ∷ rest) =
+    joined-ascii (item_text it) _ (item-ascii it)
+      (joined-ascii (some [ 32 ]) _ refl (items-ascii (more ∷ rest)))
+
+entry-ascii : (entry : ListEntry) → IsAscii (entry_text entry)
+entry-ascii (ListEntry.Item it) = item-ascii it
+entry-ascii (ListEntry.InnerList it) = joined-ascii (some [ 40 ]) _ refl (
+    joined-ascii (items_text it.items) _ (items-ascii it.items)
+      (joined-ascii (some [ 41 ]) _ refl (parameters-ascii it.params)))
+
+pub list-ascii : (members : List ListEntry) → IsAscii (list_text members)
+list-ascii [] = refl
+list-ascii [ it ] = entry-ascii it
+list-ascii (it ∷ more ∷ rest) =
+    joined-ascii (entry_text it) _ (entry-ascii it)
+      (joined-ascii (some [ 44, 32 ]) _ refl (list-ascii (more ∷ rest)))
+
+member_value-ascii : (value : ListEntry) → IsAscii (member_value_text value)
+member_value-ascii (ListEntry.InnerList it) =
+    joined-ascii (some [ 61 ]) _ refl (entry-ascii (ListEntry.InnerList it))
+member_value-ascii (ListEntry.Item record { bare_item = value; params = params }) = go value
+  where
+    other : (value : BareItem)
+        → IsAscii (joined (some [ 61 ]) (item_text (record { bare_item = value; params = params })))
+    other value =
+        joined-ascii (some [ 61 ]) _ refl
+          (item-ascii (record { bare_item = value; params = params }))
+
+    go : (value : BareItem)
+        → IsAscii (member_value_text (ListEntry.Item
+            (record { bare_item = value; params = params })))
+    go (BareItem.Boolean true) = parameters-ascii params
+    go (BareItem.Boolean false) = other (BareItem.Boolean false)
+    go (BareItem.Integer value) = other (BareItem.Integer value)
+    go (BareItem.Decimal value) = other (BareItem.Decimal value)
+    go (BareItem.String value) = other (BareItem.String value)
+    go (BareItem.Token value) = other (BareItem.Token value)
+    go (BareItem.ByteSequence value) = other (BareItem.ByteSequence value)
+    go (BareItem.Date value) = other (BareItem.Date value)
+    go (BareItem.DisplayString value) = other (BareItem.DisplayString value)
+
+member-ascii : (member : List ℕ × ListEntry) → IsAscii (member_text member)
+member-ascii (key, value) = joined-ascii (key_text key) _ (key-ascii key) (member_value-ascii value)
+
+pub dictionary-ascii : (members : Dictionary) → IsAscii (dictionary_text members)
+dictionary-ascii [] = refl
+dictionary-ascii [ it ] = member-ascii it
+dictionary-ascii (it ∷ more ∷ rest) =
+    joined-ascii (member_text it) _ (member-ascii it)
+      (joined-ascii (some [ 44, 32 ]) _ refl (dictionary-ascii (more ∷ rest)))

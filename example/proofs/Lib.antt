@@ -1,0 +1,44 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.example.crate.needs use after_a_trip-returns-goal
+from Rattle.example.specs use IsUrgency, is_urgency, urgency
+from Rattle.sfv.specs use Dictionary, dictionary, dictionary_text, ok, parse, put
+from Rattle.sfv.specs.Laws.RoundTrip use dictionary-round-trip
+from Rattle.sfv.types use BareItem, ListEntry
+from RattleIntegers.Integer use pos, ℤ
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- A field with only the key `u`
+abbrev field : ℤ → Dictionary
+field value = [ ([ 117 ], ListEntry.Item (record { bare_item = BareItem.Integer value; params = [] })) ]
+
+trip : (value : ℤ) (text : List ℕ) → IsUrgency value → dictionary_text (field value) ≡ some text
+    → urgency (parse dictionary text) ≡ value
+trip value text small is =
+    ap urgency (dictionary-round-trip (field value) text is ((refl, tt), (tt, tt)))
+    ∙ ap (λ test. cond test value (pos 3)) small
+
+pub after_a_trip-returns {𝓁} : after_a_trip-returns-goal {𝓁}
+after_a_trip-returns known =
+    let value : ℤ = known.args.value in
+    let key : known.from.result ≡ [ 117 ] = known.from.ensures.value in
+    let made : known.borrow-insert.new ≡ field value =
+      known.insert.ensures.value
+      ∙ (λ i.
+        put (key i)
+          (ListEntry.Item (record { bare_item = BareItem.Integer value; params = known.new.ensures.value i }))
+          (known.new-members.ensures.value i)) in
+      known.urgency.ensures.value ∙ ap (λ text. urgency (parse dictionary text)) known.as_bytes.ensures.same
+      ∙ trip value known.in-Ok.field-0 known.requires
+          (ap dictionary_text (sym (known.as_slice.ensures.value ∙ made))
+            ∙ sym known.serialize_dictionary.ensures.value ∙ ap ok known.in-Ok.is)

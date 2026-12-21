@@ -1,0 +1,264 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- One pass of the loops for Strings and Display Strings, and what comes before and after them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Str use test_in, test_out
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.sfv.crate.proofs.Cuts use
+    cut-behind, cut-front, first, first-is, no_first, second-is, third-is
+from Rattle.sfv.specs.Characters use is_ascii, is_plain, is_printable, is_unescaped
+from Rattle.sfv.specs.Common use Parsed, all, behind, front, starts
+from Rattle.sfv.specs.Laws.Quoted use plain-run, unescaped-run
+from Rattle.sfv.specs.Laws.Runs use all-both, all-implies, behind-starts, front-all
+from Rattle.sfv.specs.Parsing use Any, First, Second, display_loop, hex_value, is_hex, string_loop
+from RattleGenerated.Prelude use Err, Ok, Result
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- UTF-8
+
+abbrev pub Reads : {E : Type 0} → List ℕ → Result (List ℕ) E → Type 0
+Reads bytes result = elim result [
+  | Ok text ↦ IsUtf8 bytes × (text ≡ bytes)
+  | Err _ ↦ ¬ (IsUtf8 bytes)
+]
+
+pub not-utf8 : {E : Type 0} (bytes : List ℕ) (result : Result (List ℕ) E) (error : E)
+    → Reads bytes result
+    → result ≡ Err error
+    → ¬ (IsUtf8 bytes)
+not-utf8 bytes _ _ reads is = subst (Reads bytes) is reads
+
+pub is-utf8 : {E : Type 0} (bytes : List ℕ) (result : Result (List ℕ) E) (text : List ℕ)
+    → Reads bytes result
+    → result ≡ Ok text
+    → IsUtf8 bytes × (text ≡ bytes)
+is-utf8 bytes _ _ reads is = subst (Reads bytes) is reads
+
+pub test-fails : (bytes : List ℕ) → ¬ (IsUtf8 bytes) → is_utf8 bytes ≡ false
+test-fails bytes is_not = go (is_utf8 bytes) refl
+  where
+    go : (test : Bool) → is_utf8 bytes ≡ test → is_utf8 bytes ≡ false
+    go true is = absurd (is_not (test_out bytes is))
+    go false is = is
+
+-- ---- Strings
+
+mod _ (rest output plain after new : List ℕ) (middle : ℕ)
+    (at : middle ≡ length (front is_plain rest)) (plain-is : plain ≡ take middle rest)
+    (after-is : after ≡ drop middle rest) (new-is : new ≡ output ++ plain) where
+  pub string-moves : string_loop false rest output ≡ string_loop false after new
+  string-moves =
+      plain-run rest output
+      ∙ (λ j.
+          string_loop false (sym (cut-behind is_plain rest after middle at after-is) j)
+            (output ++ sym (cut-front is_plain rest plain middle at plain-is) j))
+      ∙ ap (string_loop false after) (sym new-is)
+
+  pub string-ascii : all is_ascii output ≡ true → all is_ascii new ≡ true
+  string-ascii ascii =
+      ap (all is_ascii) new-is
+      ∙ all-both is_ascii output plain
+      ∙ grind only (ascii,
+          ap (all is_ascii) (cut-front is_plain rest plain middle at plain-is)
+            ∙ all-implies is_plain is_ascii (front is_plain rest) (λ c is. grind only is)
+                (front-all is_plain rest))
+
+  pub string-stops : starts is_plain after ≡ false
+  string-stops =
+      ap (starts is_plain) (cut-behind is_plain rest after middle at after-is)
+      ∙ behind-starts is_plain rest
+
+pub string-none : (after output : List ℕ) → length after ≡ 0 → string_loop false after output ≡ none
+string-none after output is = ap (λ it. string_loop false it output) (no_first after is)
+
+pub string-quote : (after output rest : List ℕ) (c : ℕ)
+    → get_elem? after 0 ≡ some c
+    → c ≡ 34
+    → rest ≡ drop 1 after
+    → string_loop false after output ≡ some (output, rest)
+string-quote after output rest c at is rest-is =
+    ap (λ it. string_loop false it output) (first after rest c at rest-is ∙ ap (λ d. d ∷ rest) is)
+
+pub string-other : (after output : List ℕ) (c : ℕ)
+    → starts is_plain after ≡ false
+    → get_elem? after 0 ≡ some c
+    → ¬ (c ≡ 34)
+    → ¬ (c ≡ 92)
+    → string_loop false after output ≡ none
+string-other after output c stops at no_quote no_backslash =
+    let is : after ≡ c ∷ drop 1 after = first-is after c at in
+    let not_plain : is_plain c ≡ false = sym (ap (starts is_plain) is) ∙ stops in
+    let a : eqb c 92 ≡ false = grind only no_backslash in
+    let b : eqb c 34 ≡ false = grind only no_quote in
+    let prints : is_printable c ≡ false = grind_qf only (not_plain, a, b) in
+    ap (λ it. string_loop false it output) is ∙ rw (a, b, prints) refl
+
+pub string-cut : (after output : List ℕ) (c : ℕ)
+    → get_elem? after 0 ≡ some c
+    → c ≡ 92
+    → length after < 2
+    → string_loop false after output ≡ none
+string-cut [] _ _ _ _ _ = refl
+string-cut [ c ] output d at is _ =
+    ap (λ it. string_loop false [ it ] output) let same : c ≡ d = cc only at in same ∙ is
+string-cut (_ ∷ _ ∷ _) _ _ _ _ short = absurd (omega only short)
+
+string-escape : (after output : List ℕ) (c d : ℕ)
+    → get_elem? after 0 ≡ some c
+    → c ≡ 92
+    → get_elem? after 1 ≡ some d
+    → string_loop false after output
+      ≡ cond (eqb d 34 || eqb d 92) (string_loop false (drop 2 after) (output ++ [ d ])) none
+string-escape after output c d at is at' =
+    ap (λ it. string_loop false it output)
+      (second-is after c d at at' ∙ ap (λ it. it ∷ d ∷ drop 2 after) is)
+
+pub string-escaped : (after output rest new : List ℕ) (c d : ℕ)
+    → get_elem? after 0 ≡ some c
+    → c ≡ 92
+    → get_elem? after 1 ≡ some d
+    → (d ≡ 34) ⊎ (d ≡ 92)
+    → rest ≡ drop 2 after
+    → new ≡ output ++ [ d ]
+    → string_loop false after output ≡ string_loop false rest new
+string-escaped after output rest new c d at is at' one rest-is new-is =
+    let test : (eqb d 34 || eqb d 92) ≡ true = grind only one in
+    string-escape after output c d at is at'
+    ∙ ap (λ b. cond b (string_loop false (drop 2 after) (output ++ [ d ])) none) test
+    ∙ λ j. string_loop false (sym rest-is j) (sym new-is j)
+
+pub string-wrong : (after output : List ℕ) (c d : ℕ)
+    → get_elem? after 0 ≡ some c
+    → c ≡ 92
+    → get_elem? after 1 ≡ some d
+    → ¬ (d ≡ 34)
+    → ¬ (d ≡ 92)
+    → string_loop false after output ≡ none
+string-wrong after output c d at is at' no_quote no_backslash =
+    let a : eqb d 92 ≡ false = grind only no_backslash in
+    let b : eqb d 34 ≡ false = grind only no_quote in
+    string-escape after output c d at is at' ∙ rw (a, b) refl
+
+-- ---- Display Strings
+
+mod _ (rest output plain after new : List ℕ) (middle : ℕ)
+    (at : middle ≡ length (front is_unescaped rest)) (plain-is : plain ≡ take middle rest)
+    (after-is : after ≡ drop middle rest) (new-is : new ≡ output ++ plain) where
+  pub display-moves : display_loop Any rest output ≡ display_loop Any after new
+  display-moves =
+      unescaped-run rest output
+      ∙ (λ j.
+          display_loop Any (sym (cut-behind is_unescaped rest after middle at after-is) j)
+            (output ++ sym (cut-front is_unescaped rest plain middle at plain-is) j))
+      ∙ ap (display_loop Any after) (sym new-is)
+
+  pub display-stops : starts is_unescaped after ≡ false
+  display-stops =
+      ap (starts is_unescaped) (cut-behind is_unescaped rest after middle at after-is)
+      ∙ behind-starts is_unescaped rest
+
+pub display-none : (after output : List ℕ) → length after ≡ 0 → display_loop Any after output ≡ none
+display-none after output is = ap (λ it. display_loop Any it output) (no_first after is)
+
+pub display-quote : (after output rest : List ℕ) (c : ℕ)
+    → get_elem? after 0 ≡ some c
+    → c ≡ 34
+    → rest ≡ drop 1 after
+    → display_loop Any after output ≡ cond (is_utf8 output) (some (output, rest)) none
+display-quote after output rest c at is rest-is =
+    ap (λ it. display_loop Any it output) (first after rest c at rest-is ∙ ap (λ d. d ∷ rest) is)
+
+pub display-other : (after output : List ℕ) (c : ℕ)
+    → starts is_unescaped after ≡ false
+    → get_elem? after 0 ≡ some c
+    → ¬ (c ≡ 34)
+    → ¬ (c ≡ 37)
+    → display_loop Any after output ≡ none
+display-other after output c stops at no_quote no_percent =
+    let is : after ≡ c ∷ drop 1 after = first-is after c at in
+    let not_plain : is_unescaped c ≡ false = sym (ap (starts is_unescaped) is) ∙ stops in
+    let a : eqb c 37 ≡ false = grind only no_percent in
+    let b : eqb c 34 ≡ false = grind only no_quote in
+    let prints : is_printable c ≡ false = grind_qf only (not_plain, a, b) in
+    ap (λ it. display_loop Any it output) is ∙ rw prints refl
+
+first-none : (c : ℕ) → display_loop First [ c ] ≡ λ _. none
+first-none c = λ j output. go (is_hex c) output j
+  where
+    go : (test : Bool) (output : List ℕ)
+        → cond test (display_loop (Second (hex_value c)) [] output) none ≡ none
+    go true _ = refl
+    go false _ = refl
+
+pub display-cut : (after output : List ℕ) (c : ℕ)
+    → get_elem? after 0 ≡ some c
+    → c ≡ 37
+    → length after < 3
+    → display_loop Any after output ≡ none
+display-cut [] _ _ _ _ _ = refl
+display-cut [ c ] output d at is _ =
+    ap (λ it. display_loop Any [ it ] output) let same : c ≡ d = cc only at in same ∙ is
+display-cut [ c, e ] output d at is _ =
+    ap (λ it. display_loop Any [ it, e ] output) (let same : c ≡ d = cc only at in same ∙ is) ∙ λ j.
+    first-none e j output
+display-cut (_ ∷ _ ∷ _ ∷ _) _ _ _ _ short = absurd (omega only short)
+
+mod _ (after output : List ℕ) (c d e first-value second-value : ℕ) (at : get_elem? after 0 ≡ some c)
+    (is : c ≡ 37) (at' : get_elem? after 1 ≡ some d) (at'' : get_elem? after 2 ≡ some e)
+    (first-is : first-value ≡ cond (is_hex d) (hex_value d) 255)
+    (second-value-is : second-value ≡ cond (is_hex e) (hex_value e) 255) where
+  octet :
+      display_loop Any after output
+      ≡ cond
+          (is_hex d)
+          (cond
+            (is_hex e)
+            (display_loop Any (drop 3 after) (output ++ [ hex_value d * 16 + hex_value e ]))
+            none)
+          none
+  octet =
+      ap (λ it. display_loop Any it output)
+        (third-is after c d e at at' at'' ∙ ap (λ it. it ∷ d ∷ e ∷ drop 3 after) is)
+
+  pub display-wrong :
+      (first-value ≡ 255) ⊎ (second-value ≡ 255) → display_loop Any after output ≡ none
+  display-wrong (inl wrong) =
+      let test : is_hex d ≡ false = grind_qf only (wrong, first-is) in octet ∙ rw test refl
+  display-wrong (inr wrong) =
+      let test : is_hex e ≡ false = grind_qf only (wrong, second-value-is) in
+      octet ∙ rw test (go (is_hex d))
+    where
+      go : (test : Bool) → cond {A = Parsed (List ℕ)} test none none ≡ none
+      go true = refl
+      go false = refl
+
+  pub display-octet : (rest new : List ℕ)
+      → ¬ (first-value ≡ 255)
+      → ¬ (second-value ≡ 255)
+      → rest ≡ drop 3 after
+      → new ≡ output ++ [ first-value * 16 + second-value ]
+      → display_loop Any after output ≡ display_loop Any rest new
+  display-octet rest new right right' rest-is new-is =
+      let test : is_hex d ≡ true = grind_qf only (right, first-is) in
+      let test' : is_hex e ≡ true = grind_qf only (right', second-value-is) in
+      let same : first-value ≡ hex_value d = first-is ∙ ap (λ b. cond b (hex_value d) 255) test in
+      let same' : second-value ≡ hex_value e =
+        second-value-is ∙ ap (λ b. cond b (hex_value e) 255) test' in
+      octet
+      ∙ (λ j.
+          cond (test j)
+            (cond (test' j)
+              (display_loop Any (drop 3 after) (output ++ [ hex_value d * 16 + hex_value e ])) none)
+            none)
+      ∙ λ j.
+          display_loop Any (sym rest-is j)
+            ((ap (λ it. output ++ [ it ]) (λ i. sym same i * 16 + sym same' i) ∙ sym new-is) j)

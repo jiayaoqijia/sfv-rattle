@@ -1,0 +1,127 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Cutting a text where a run ends, and at its first characters.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.sfv.specs.Characters use is_ascii
+from Rattle.sfv.specs.Common use all, behind, front, is_empty, without_first
+from Rattle.sfv.specs.Laws.Runs use
+    drop-front, front-behind, run-ends, run-next, run-stop, take-front
+from native.List use drop, get_elem?, length, length-append, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Counting a run
+
+abbrev pub Counts : (ℕ → Bool) → List ℕ → ℕ → Type 0
+Counts is text i =
+    (i ≤ length text) × (length (front is text) ≡ i + length (front is (drop i text)))
+
+pub at_most : (text : List ℕ) (i c : ℕ) → get_elem? text i ≡ some c → i < length text
+at_most [] _ _ at = absurd (cc only at)
+at_most (_ ∷ _) zero _ _ = omega
+at_most (_ ∷ rest) (suc i) c at = omega only (at_most rest i c at)
+
+mod _ (is : ℕ → Bool) (text : List ℕ) (i : ℕ) (counts : Counts is text i) where
+  pub counts-more :
+      (c next : ℕ) → next ≡ i + 1 → get_elem? text i ≡ some c → is c ≡ true → Counts is text next
+  counts-more c next is_next at here =
+      let more : length (front is (drop i text)) ≡ suc (length (front is (drop (i + 1) text))) =
+        run-next is text i c at here in
+      let step : Counts is text (i + 1) =
+        (omega only (at_most text i c at), omega only (counts.1, more)) in
+      rw is_next step
+
+  pub counts-stop : (c : ℕ) → get_elem? text i ≡ some c → is c ≡ false → i ≡ length (front is text)
+  counts-stop c at here = omega only (counts.1, run-stop is text i c at here)
+
+  pub counts-end : length text ≤ i → i ≡ length (front is text)
+  counts-end past = omega only (counts.1, run-ends is text i past)
+
+-- ---- Cutting there
+
+pub front-short : (is : ℕ → Bool) (text : List ℕ) → length (front is text) ≤ length text
+front-short is text =
+    omega only (ap length (front-behind is text), length-append (front is text) (behind is text))
+
+pub cut-front : (is : ℕ → Bool) (text part : List ℕ) (middle : ℕ)
+    → middle ≡ length (front is text)
+    → part ≡ take middle text
+    → part ≡ front is text
+cut-front is text _ _ at same = same ∙ ap (λ n. take n text) at ∙ take-front is text
+
+pub cut-behind : (is : ℕ → Bool) (text part : List ℕ) (middle : ℕ)
+    → middle ≡ length (front is text)
+    → part ≡ drop middle text
+    → part ≡ behind is text
+cut-behind is text _ _ at same = same ∙ ap (λ n. drop n text) at ∙ drop-front is text
+
+-- ---- The first characters
+
+pub no_first : (text : List ℕ) → length text ≡ 0 → text ≡ []
+no_first [] _ = refl
+no_first (_ ∷ _) is = absurd (omega only is)
+
+pub not-empty : (text : List ℕ) → ¬ (length text ≡ 0) → is_empty text ≡ false
+not-empty [] some_are = absurd (some_are refl)
+not-empty (_ ∷ _) _ = refl
+
+pub drop-one : (text : List ℕ) → drop 1 text ≡ without_first text
+drop-one [] = refl
+drop-one (_ ∷ _) = refl
+
+mod _ {A : Type 0} where
+  pub first : (text rest : List A) (c : A)
+      → get_elem? text 0 ≡ some c
+      → rest ≡ drop 1 text
+      → text ≡ c ∷ rest
+  first [] _ _ at _ = absurd (cc only at)
+  first (d ∷ text) rest c at is = let same : d ≡ c = cc only at in λ j. same j ∷ sym is j
+
+  pub first-is : (text : List A) (c : A) → get_elem? text 0 ≡ some c → text ≡ c ∷ drop 1 text
+  first-is text c at = first text (drop 1 text) c at refl
+
+  pub second-is : (text : List A) (c d : A)
+      → get_elem? text 0 ≡ some c
+      → get_elem? text 1 ≡ some d
+      → text ≡ c ∷ d ∷ drop 2 text
+  second-is [] _ _ at _ = absurd (cc only at)
+  second-is (x ∷ text) c d at at' =
+      let same : x ≡ c = cc only at in λ j. same j ∷ first-is text d at' j
+
+  pub third-is : (text : List A) (c d e : A)
+      → get_elem? text 0 ≡ some c
+      → get_elem? text 1 ≡ some d
+      → get_elem? text 2 ≡ some e
+      → text ≡ c ∷ d ∷ e ∷ drop 3 text
+  third-is [] _ _ _ at _ _ = absurd (cc only at)
+  third-is (x ∷ text) c d e at at' at'' =
+      let same : x ≡ c = cc only at in λ j. same j ∷ second-is text d e at' at'' j
+
+  pub fourth-is : (text : List A) (c d e f : A)
+      → get_elem? text 0 ≡ some c
+      → get_elem? text 1 ≡ some d
+      → get_elem? text 2 ≡ some e
+      → get_elem? text 3 ≡ some f
+      → text ≡ c ∷ d ∷ e ∷ f ∷ drop 4 text
+  fourth-is [] _ _ _ _ at _ _ _ = absurd (cc only at)
+  fourth-is (x ∷ text) c d e f at at' at'' at3 =
+      let same : x ≡ c = cc only at in λ j. same j ∷ third-is text d e f at' at'' at3 j
+
+-- ---- ASCII
+
+is_ascii-text : (text : List ℕ) → all is_ascii text ≡ true → IsAscii text
+is_ascii-text [] _ i c below _ = absurd omega
+is_ascii-text (x ∷ rest) ascii zero c _ is =
+    let same : x ≡ c = cc only is in grind only (same, ascii)
+is_ascii-text (x ∷ rest) ascii (suc i) c below is =
+    is_ascii-text rest (grind only ascii) i c omega is
+
+pub ascii-utf8 : (text : List ℕ) → all is_ascii text ≡ true → IsUtf8 text
+ascii-utf8 text ascii = utf8_of_ascii text (is_ascii-text text ascii)

@@ -1,0 +1,141 @@
+// Copyright 2026 The sfv-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Structured Field Values for HTTP (RFC 9651), after the Rust crate `sfv`.
+//!
+//! `specs/Parsing.antt` and `specs/Serializing.antt` have the algorithms of the RFC as functions. The contracts say
+//! that each function here gives exactly what they give, and `specs/Laws.antt` has what follows for callers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod base64;
+mod characters;
+mod map;
+mod numbers;
+mod parse;
+mod texts;
+mod write;
+
+use std::fmt::{self, Debug, Display, Formatter};
+
+pub use map::{get, insert};
+
+ghost { from Rattle.std.specs.Fmt use message };
+
+/// A Decimal, as a whole number of thousandths: 1.5 is 1500. The RFC allows at most 12 digits before the point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Decimal {
+    pub thousandths: i64,
+}
+
+/// A value without parameters. `String` and `Token` hold ASCII, and `Date` seconds since 1970.
+///
+/// Not every value has a text. One that hasn't, such as an `Integer` of 16 digits, makes a serializer fail.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub enum BareItem {
+    Integer(i64),
+    Decimal(Decimal),
+    String(String),
+    Token(String),
+    ByteSequence(Vec<u8>),
+    Boolean(bool),
+    Date(i64),
+    DisplayString(String),
+}
+
+/// Keys and their values, in order. `insert` keeps each key at most once.
+pub type Parameters = Vec<(String, BareItem)>;
+
+/// A bare item and its parameters.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct Item {
+    pub bare_item: BareItem,
+    pub params: Vec<(String, BareItem)>,
+}
+
+/// Items in parentheses, and the parameters of them all.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub struct InnerList {
+    pub items: Vec<Item>,
+    pub params: Vec<(String, BareItem)>,
+}
+
+/// A member of a List or a Dictionary.
+#[derive(Clone, Drop, PartialEq, Eq)]
+pub enum ListEntry {
+    Item(Item),
+    InnerList(InnerList),
+}
+
+pub type List = Vec<ListEntry>;
+
+/// Keys and their members, in order. `insert` keeps each key at most once.
+pub type Dictionary = Vec<(String, ListEntry)>;
+
+/// The input isn't such a field, or the value has no text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Error;
+
+/// Parses a field whose type is an Item. If the field has several lines, join them with `", "` before.
+pub fn parse_item(input: &[u8]) -> Result<Item, Error>
+    ensures { specs.ok result ≡ specs.parse specs.item input.now }
+{
+    let (value, rest) = parse::item(parse::skip_sp(input)).ok_or(Error)?;
+    if parse::skip_sp(rest).len() == 0 { Ok(value) } else { Err(Error) }
+}
+
+/// Parses a field whose type is a List. If the field has several lines, join them with `", "` before.
+pub fn parse_list(input: &[u8]) -> Result<List, Error>
+    ensures { specs.ok result ≡ specs.parse specs.list input.now }
+{
+    parse::list(parse::skip_sp(input)).ok_or(Error)
+}
+
+/// Parses a field whose type is a Dictionary. If the field has several lines, join them with `", "` before.
+///
+/// If a key comes twice, the last value counts, at the place of the first.
+pub fn parse_dictionary(input: &[u8]) -> Result<Dictionary, Error>
+    ensures { specs.ok result ≡ specs.parse specs.dictionary input.now }
+{
+    parse::dictionary(parse::skip_sp(input)).ok_or(Error)
+}
+
+pub fn serialize_item(value: &Item) -> Result<String, Error>
+    ensures { specs.ok result ≡ specs.item_text value.now }
+{
+    let mut output = Vec::new();
+    if write::item(value, &mut output) { Ok(texts::owned(output)) } else { Err(Error) }
+}
+
+/// The text of an empty List is empty. RFC 9651 says to leave out the whole field then.
+pub fn serialize_list(value: &[ListEntry]) -> Result<String, Error>
+    ensures { specs.ok result ≡ specs.list_text value.now }
+{
+    let mut output = Vec::new();
+    if write::list(value, &mut output) { Ok(texts::owned(output)) } else { Err(Error) }
+}
+
+/// The text of an empty Dictionary is empty. RFC 9651 says to leave out the whole field then.
+pub fn serialize_dictionary(value: &[(String, ListEntry)]) -> Result<String, Error>
+    ensures { specs.ok result ≡ specs.dictionary_text value.now }
+{
+    let mut output = Vec::new();
+    if write::dictionary(value, &mut output) { Ok(texts::owned(output)) } else { Err(Error) }
+}
+
+impl Display for Error {
+    ghost shows = { λ _. Some message };
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("not a structured field value")
+    }
+}
+
+impl Debug for Error {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("Error")
+    }
+}
+
+impl std::error::Error for Error {}

@@ -1,0 +1,181 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- RFC 9651, section 4.1: Serializing Structured Fields. The section numbers and what is in quotes are that document's.
+--
+-- Each algorithm gives the text, or `none` where the RFC says to fail. A Decimal is its number of thousandths.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.sfv.specs.Base64 use encode
+from Rattle.sfv.specs.Characters use is_key, is_printable, is_token, starts_key, starts_token
+from Rattle.sfv.specs.Common use all, and_then, magnitude, starts
+from Rattle.sfv.specs.Parsing use Dictionary, Parameters
+from Rattle.sfv.types use BareItem, InnerList-Type as InnerList, Item-Type as Item, ListEntry
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- "If [the input] is less than (but not equal to) 0, append "-" to output."
+abbrev pub sign_text : ℤ → List ℕ
+sign_text (pos _) = []
+sign_text (negsuc _) = [ 45 ]
+
+-- ---- 4.1.4. Serializing an Integer
+
+abbrev pub integer_text : ℤ → Option (List ℕ)
+integer_text value =
+    cond (ltb (magnitude value) (10 ^ 15)) (some (sign_text value ++ of_natural (magnitude value))) none
+
+-- ---- 4.1.5. Serializing a Decimal
+
+-- "the significant digits of input_decimal's fractional component", where 0 has the digit "0"
+abbrev pub fraction_text : (thousandths : ℕ) → List ℕ
+fraction_text n =
+    cond (eqb (n % 100) 0) [ 48 + n / 100 ]
+      (cond (eqb (n % 10) 0) [ 48 + n / 100, 48 + n / 10 % 10 ] [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ])
+
+-- After the rounding, which `Rounding` has: "more than 12 significant digits to the left of the decimal point" is a
+-- magnitude of 10^15 thousandths or more.
+abbrev pub decimal_text : (thousandths : ℤ) → Option (List ℕ)
+decimal_text value =
+    cond (ltb (magnitude value) (10 ^ 15))
+      (some
+        (sign_text value ++ of_natural (magnitude value / 1000) ++ [ 46 ] ++ fraction_text (magnitude value % 1000)))
+      none
+
+-- ---- 4.1.6. Serializing a String
+
+-- Step 4
+abbrev pub escaped : List ℕ → List ℕ
+escaped [] = []
+escaped (c ∷ rest) = cond (eqb c 92 || eqb c 34) (92 ∷ c ∷ escaped rest) (c ∷ escaped rest)
+
+abbrev pub string_text : List ℕ → Option (List ℕ)
+string_text value = cond (all is_printable value) (some (34 ∷ escaped value ++ [ 34 ])) none
+
+-- ---- 4.1.7. Serializing a Token, and 4.1.1.3. Serializing a Key
+
+abbrev pub token_text : List ℕ → Option (List ℕ)
+token_text value = cond (starts starts_token value && all is_token value) (some value) none
+
+abbrev pub key_text : List ℕ → Option (List ℕ)
+key_text value = cond (starts starts_key value && all is_key value) (some value) none
+
+-- ---- 4.1.8. Serializing a Byte Sequence
+
+abbrev pub is_byte : ℕ → Bool
+is_byte n = ltb n 256
+
+abbrev pub byte_sequence_text : List ℕ → Option (List ℕ)
+byte_sequence_text bytes = cond (all is_byte bytes) (some (58 ∷ encode bytes ++ [ 58 ])) none
+
+-- ---- 4.1.9. Serializing a Boolean
+
+abbrev pub boolean_text : Bool → List ℕ
+boolean_text value = cond value [ 63, 49 ] [ 63, 48 ]
+
+-- ---- 4.1.10. Serializing a Date
+
+abbrev pub date_text : ℤ → Option (List ℕ)
+date_text seconds = and_then (integer_text seconds) λ text. some (64 ∷ text)
+
+-- ---- 4.1.11. Serializing a Display String
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit n = cond (ltb n 10) (48 + n) (87 + n)
+
+-- Step 4, for the text's UTF-8
+abbrev pub percent_encoded : List ℕ → List ℕ
+percent_encoded [] = []
+percent_encoded (byte ∷ rest) =
+    cond (eqb byte 37 || eqb byte 34) (37 ∷ hex_digit (byte / 16) ∷ hex_digit (byte % 16) ∷ percent_encoded rest)
+      (cond (is_printable byte) (byte ∷ percent_encoded rest)
+        (37 ∷ hex_digit (byte / 16) ∷ hex_digit (byte % 16) ∷ percent_encoded rest))
+
+abbrev pub display_string_text : List ℕ → Option (List ℕ)
+display_string_text value = cond (is_utf8 value) (some (37 ∷ 34 ∷ percent_encoded value ++ [ 34 ])) none
+
+-- ---- 4.1.3.1. Serializing a Bare Item
+
+abbrev pub bare_item_text : BareItem → Option (List ℕ)
+bare_item_text (BareItem.Integer value) = integer_text value
+bare_item_text (BareItem.Decimal value) = decimal_text value.thousandths
+bare_item_text (BareItem.String value) = string_text value
+bare_item_text (BareItem.Token value) = token_text value
+bare_item_text (BareItem.ByteSequence value) = byte_sequence_text value
+bare_item_text (BareItem.Boolean value) = some (boolean_text value)
+bare_item_text (BareItem.Date value) = date_text value
+bare_item_text (BareItem.DisplayString value) = display_string_text value
+
+-- ---- 4.1.1.2. Serializing Parameters
+
+-- One algorithm after another
+abbrev pub joined : (first second : Option (List ℕ)) → Option (List ℕ)
+joined first second = and_then first λ first. and_then second λ second. some (first ++ second)
+
+-- Step 2.3
+abbrev pub parameter_value_text : BareItem → Option (List ℕ)
+parameter_value_text (BareItem.Boolean true) = some []
+parameter_value_text value = joined (some [ 61 ]) (bare_item_text value)
+
+abbrev pub parameters_text : Parameters → Option (List ℕ)
+parameters_text [] = some []
+parameters_text ((key, value) ∷ rest) =
+    joined (some [ 59 ]) (joined (key_text key) (joined (parameter_value_text value) (parameters_text rest)))
+
+-- ---- 4.1.3. Serializing an Item
+
+abbrev pub item_text : Item → Option (List ℕ)
+item_text it = joined (bare_item_text it.bare_item) (parameters_text it.params)
+
+-- ---- 4.1.1.1. Serializing an Inner List
+
+-- Step 2
+abbrev pub items_text : List Item → Option (List ℕ)
+items_text [] = some []
+items_text [ it ] = item_text it
+items_text (it ∷ more ∷ rest) = joined (item_text it) (joined (some [ 32 ]) (items_text (more ∷ rest)))
+
+abbrev pub inner_list_text : InnerList → Option (List ℕ)
+inner_list_text it =
+    joined (some [ 40 ]) (joined (items_text it.items) (joined (some [ 41 ]) (parameters_text it.params)))
+
+-- ---- 4.1.1. Serializing a List
+
+abbrev pub entry_text : ListEntry → Option (List ℕ)
+entry_text (ListEntry.Item it) = item_text it
+entry_text (ListEntry.InnerList it) = inner_list_text it
+
+abbrev pub list_text : List ListEntry → Option (List ℕ)
+list_text [] = some []
+list_text [ member ] = entry_text member
+list_text (member ∷ more ∷ rest) = joined (entry_text member) (joined (some [ 44, 32 ]) (list_text (more ∷ rest)))
+
+-- ---- 4.1.2. Serializing a Dictionary
+
+-- Steps 2.2 and 2.3
+abbrev pub member_value_text : ListEntry → Option (List ℕ)
+member_value_text (ListEntry.Item it) = go it.bare_item
+  where
+    go : BareItem → Option (List ℕ)
+    go (BareItem.Boolean true) = parameters_text it.params
+    go _ = joined (some [ 61 ]) (item_text it)
+member_value_text (ListEntry.InnerList it) = joined (some [ 61 ]) (inner_list_text it)
+
+abbrev pub member_text : List ℕ × ListEntry → Option (List ℕ)
+member_text (key, value) = joined (key_text key) (member_value_text value)
+
+abbrev pub dictionary_text : Dictionary → Option (List ℕ)
+dictionary_text [] = some []
+dictionary_text [ member ] = member_text member
+dictionary_text (member ∷ more ∷ rest) =
+    joined (member_text member) (joined (some [ 44, 32 ]) (dictionary_text (more ∷ rest)))
+
+-- For contracts
+abbrev pub is_true : BareItem → Bool
+is_true (BareItem.Boolean value) = value
+is_true _ = false

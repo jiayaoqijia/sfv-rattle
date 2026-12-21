@@ -1,0 +1,730 @@
+-- Copyright 2026 The sfv-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Parsing the text of a bare item gives the bare item back.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Numbers.Decimal use few_digits, is_numeral
+from Rattle.core.specs.Numbers.Decimal use AreDigits, digits_within, of_natural, value_after
+from Rattle.core.specs.Text.Str use is_utf8
+from Rattle.sfv.specs.Base64 use
+    decode, decode_groups, encode, last_group, one_byte, padding, symbol, three_bytes, two_bytes,
+    value
+from Rattle.sfv.specs.Characters use
+    is_digit, is_key, is_printable, is_token, starts_key, starts_token
+from Rattle.sfv.specs.Common use
+    Parsed, all, and_then, behind, front, is_empty, magnitude, starts, without_first
+from Rattle.sfv.specs.Laws.Ascii use utf8-bytes
+from Rattle.sfv.specs.Laws.Digits use part_value, part_value-is, unsigned-by-runs
+from Rattle.sfv.specs.Laws.Runs use behind-joined, behind-stops, front-joined, front-stops
+from Rattle.sfv.specs.Parsing use
+    Any, First, Second, bare_item, boolean, byte_sequence, date, display_loop, display_string,
+    hex_value, is_hex, is_no_colon, key, number, only_integer, string, string_loop, tagged, token,
+    unsigned_number
+from Rattle.sfv.specs.Serializing use
+    bare_item_text, byte_sequence_text, date_text, decimal_text, display_string_text, escaped,
+    fraction_text, hex_digit, integer_text, is_byte, key_text, percent_encoded, sign_text,
+    string_text, token_text
+from Rattle.sfv.types use BareItem
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What it means that there is a text
+pub tested : (test : Bool) (made text : List ℕ)
+    → cond test (some made) none ≡ some text
+    → (test ≡ true) × (made ≡ text)
+tested true _ _ is = (refl, cc only is)
+tested false _ _ is = absurd (cc only is)
+
+-- ---- Digits
+
+all-digits : (digits : List ℕ) → AreDigits digits → all is_digit digits ≡ true
+all-digits [] _ = refl
+all-digits (c ∷ rest) ((low, high), later) =
+    let here : is_digit c ≡ true = grind only (low, high) in
+    grind only (here, all-digits rest later)
+
+natural-digits : (n : ℕ) → all is_digit (of_natural n) ≡ true
+natural-digits n = all-digits (of_natural n) (is_numeral n).1
+
+natural-value : (n : ℕ) → value_after 0 (of_natural n) ≡ n
+natural-value n = (is_numeral n).2
+
+within-length : (fuel n : ℕ) → length (digits_within fuel n) ≤ suc fuel
+within-length zero _ = omega
+within-length (suc fuel) n = go (within-length fuel (n / 10)) (ltb n 10)
+  where
+    earlier : List ℕ
+    earlier = digits_within fuel (n / 10)
+
+    go :
+        length earlier ≤ suc fuel
+        → (short : Bool) → length (cond short [] earlier ++ [ 48 + n % 10 ]) ≤ suc (suc fuel)
+    go _ true = omega
+    go few false = omega only (few, length-append earlier [ 48 + n % 10 ])
+
+natural-length : (fuel n : ℕ) → n < 10 ^ suc fuel → length (of_natural n) ≤ suc fuel
+natural-length fuel n small = omega only (within-length fuel n, ap length (few_digits fuel n small))
+
+natural-some : (n : ℕ) → ¬ (length (of_natural n) ≡ 0)
+natural-some n none_are = (is_numeral n).0 (empty (of_natural n) none_are)
+  where
+    empty : (digits : List ℕ) → length digits ≡ 0 → digits ≡ []
+    empty [] _ = refl
+    empty (_ ∷ _) is = absurd (omega only is)
+
+-- What holds of any digit holds of the first one.
+first-digit : (is : ℕ → Bool) (answer : Bool) (digits rest : List ℕ)
+    → ((c : ℕ) → is_digit c ≡ true → is c ≡ answer)
+    → ¬ (length digits ≡ 0)
+    → all is_digit digits ≡ true
+    → starts is (digits ++ rest) ≡ answer
+first-digit _ _ [] _ _ some_are _ = absurd (some_are refl)
+first-digit _ _ (c ∷ _) _ each _ every = each c (grind only every)
+
+-- ---- Integers and Decimals
+
+sign_of : ℤ → ℤ
+sign_of (pos _) = pos 1
+sign_of (negsuc _) = negsuc 0
+
+signed-is : (value : ℤ) → sign_of value *ℤ pos (magnitude value) ≡ value
+unfolding sign_of
+signed-is (pos n) = grind integers
+signed-is (negsuc n) = grind integers
+
+number-signed : (value : ℤ) (digits rest : List ℕ)
+    → ¬ (length digits ≡ 0)
+    → all is_digit digits ≡ true
+    → number (sign_text value ++ (digits ++ rest))
+      ≡ unsigned_number (sign_of value) (digits ++ rest)
+unfolding sign_of
+number-signed (pos _) digits rest some_are every =
+    ap
+      (λ t.
+        cond t (unsigned_number (negsuc 0) (without_first (digits ++ rest)))
+          (unsigned_number (pos 1) (digits ++ rest)))
+      (first-digit (eqb 45) false digits rest (λ c digit. grind only digit) some_are every)
+number-signed (negsuc _) _ _ _ _ = refl
+
+-- No character of a token comes next, so also no digit and no point.
+no-digit : (rest : List ℕ) → starts is_token rest ≡ false → starts is_digit rest ≡ false
+no-digit [] _ = refl
+no-digit (c ∷ _) stops = grind only stops
+
+no-point : (rest : List ℕ) → starts is_token rest ≡ false → starts (eqb 46) rest ≡ false
+no-point [] _ = refl
+no-point (c ∷ _) stops = grind only stops
+
+unsigned-integer : (sign : ℤ) (whole rest : List ℕ)
+    → all is_digit whole ≡ true
+    → ¬ (length whole ≡ 0)
+    → length whole ≤ 15
+    → starts is_token rest ≡ false
+    → unsigned_number sign (whole ++ rest)
+      ≡ some (BareItem.Integer (sign *ℤ pos (value_after 0 whole)), rest)
+unsigned-integer sign whole rest every some_are few stops =
+    let inside : (eqb (length whole) 0 || ltb 15 (length whole)) ≡ false =
+      grind only (some_are, few) in
+    unsigned-by-runs sign whole rest every (no-digit rest stops) ∙ λ j. cond (inside j) none (
+      cond (no-point rest stops j)
+        (cond (ltb 12 (length whole)) none
+          let part = front is_digit (without_first rest) in
+            cond (eqb (length part) 0 || ltb 3 (length part)) none (
+              some
+                (BareItem.Decimal (record {
+                  thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value part);
+                }),
+                  behind is_digit (without_first rest))))
+        (some (BareItem.Integer (sign *ℤ pos (value_after 0 whole)), rest)))
+
+unsigned-decimal : (sign : ℤ) (whole part rest : List ℕ)
+    → all is_digit whole ≡ true
+    → ¬ (length whole ≡ 0)
+    → length whole ≤ 12
+    → all is_digit part ≡ true
+    → ¬ (length part ≡ 0)
+    → length part ≤ 3
+    → starts is_token rest ≡ false
+    → unsigned_number sign (whole ++ (46 ∷ part ++ rest))
+      ≡ some
+          (BareItem.Decimal
+              (record { thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value part) }),
+            rest)
+unsigned-decimal sign whole part rest every some_are few every' some_are' few' stops =
+    let inside : (eqb (length whole) 0 || ltb 15 (length whole)) ≡ false =
+      grind only (some_are, few) in
+    let short : ltb 12 (length whole) ≡ false = grind only few in
+    let inside' : (eqb (length part) 0 || ltb 3 (length part)) ≡ false =
+      grind only (some_are', few') in
+    let part-is : front is_digit (part ++ rest) ≡ part =
+      front-joined is_digit part rest every'
+      ∙ ap (λ it. part ++ it) (front-stops is_digit rest (no-digit rest stops))
+      ∙ append-nil part in
+    let rest-is : behind is_digit (part ++ rest) ≡ rest =
+      behind-joined is_digit part rest every' ∙ behind-stops is_digit rest (no-digit rest stops) in
+    unsigned-by-runs sign whole (46 ∷ part ++ rest) every refl
+    ∙ (λ j. cond (inside j) none (
+        cond (short j) none (
+          cond (eqb (length (part-is j)) 0 || ltb 3 (length (part-is j))) none (
+            some
+              (BareItem.Decimal (record {
+                thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value (part-is j));
+              }),
+                rest-is j)))))
+    ∙ ap
+        (λ t. cond t none (
+          some
+            (BareItem.Decimal (record {
+              thousandths = sign *ℤ pos (value_after 0 whole * 1000 + part_value part);
+            }),
+              rest)))
+        inside'
+
+integer-back : (value : ℤ) (text rest : List ℕ)
+    → integer_text value ≡ some text
+    → starts is_token rest ≡ false
+    → number (text ++ rest) ≡ some (BareItem.Integer value, rest)
+integer-back value text rest is stops =
+    let made =
+      tested (ltb (magnitude value) (10 ^ 15)) (sign_text value ++ of_natural (magnitude value))
+        text is in
+    let m = magnitude value in
+    let small : m < 10 ^ 15 = grind only made.0 in
+    ap (λ it. number (it ++ rest)) (sym made.1)
+    ∙ ap number (append_assoc (sign_text value) (of_natural m) rest)
+    ∙ number-signed value (of_natural m) rest (natural-some m) (natural-digits m)
+    ∙ unsigned-integer (sign_of value) (of_natural m) rest (natural-digits m) (natural-some m)
+        (natural-length 14 m small) stops
+    ∙ ap (λ n. some (BareItem.Integer n, rest))
+        (ap (λ n. sign_of value *ℤ pos n) (natural-value m) ∙ signed-is value)
+
+record IsFraction (n : ℕ) (part : List ℕ) : Type 0 where
+  every : all is_digit part ≡ true
+  some_are : ¬ (length part ≡ 0)
+  few : length part ≤ 3
+  value-is : value_after 0 part * 10 ^ (3 - length part) ≡ n
+
+fraction-is : (n : ℕ) → n < 1000 → IsFraction n (fraction_text n)
+fraction-is n small = go (eqb (n % 100) 0) (eqb (n % 10) 0) refl refl
+  where
+    digit : (d : ℕ) → d < 10 → is_digit (48 + d) ≡ true
+    digit d below = grind only below
+
+    digit-a : is_digit (48 + n / 100) ≡ true
+    digit-a = digit (n / 100) (omega only small)
+
+    digit-b : is_digit (48 + n / 10 % 10) ≡ true
+    digit-b = digit (n / 10 % 10) omega
+
+    digit-c : is_digit (48 + n % 10) ≡ true
+    digit-c = digit (n % 10) omega
+
+    go : (one two : Bool)
+        → eqb (n % 100) 0 ≡ one
+        → eqb (n % 10) 0 ≡ two
+        → IsFraction n (
+            cond one [ 48 + n / 100 ] (
+              cond two
+                [ 48 + n / 100, 48 + n / 10 % 10 ]
+                [ 48 + n / 100, 48 + n / 10 % 10, 48 + n % 10 ]))
+    go true _ is _ = record {
+      every = grind only digit-a;
+      some_are = omega;
+      few = omega;
+      value-is = let it : n % 100 ≡ 0 = grind only is in omega only (it, small);
+    }
+    go false true _ is = record {
+      every = grind only (digit-a, digit-b);
+      some_are = omega;
+      few = omega;
+      value-is = let it : n % 10 ≡ 0 = grind only is in omega only (it, small);
+    }
+    go false false _ _ = record {
+      every = grind only (digit-a, digit-b, digit-c);
+      some_are = omega;
+      few = omega;
+      value-is = omega only small;
+    }
+
+decimal-back : (value : ℤ) (text rest : List ℕ)
+    → decimal_text value ≡ some text
+    → starts is_token rest ≡ false
+    → number (text ++ rest) ≡ some (BareItem.Decimal (record { thousandths = value }), rest)
+decimal-back value text rest is stops =
+    let m = magnitude value in
+    let whole = of_natural (m / 1000) in
+    let part = fraction_text (m % 1000) in
+    let made = tested (ltb m (10 ^ 15)) (sign_text value ++ whole ++ [ 46 ] ++ part) text is in
+    let small : m < 10 ^ 15 = grind only made.0 in
+    let fraction = fraction-is (m % 1000) omega in
+    ap (λ it. number (it ++ rest)) (sym made.1)
+    ∙ ap number (
+        append_assoc (sign_text value ++ whole ++ [ 46 ]) part rest
+        ∙ append_assoc (sign_text value ++ whole) [ 46 ] (part ++ rest)
+        ∙ append_assoc (sign_text value) whole (46 ∷ part ++ rest))
+    ∙ number-signed value whole (46 ∷ part ++ rest) (natural-some (m / 1000))
+        (natural-digits (m / 1000))
+    ∙ unsigned-decimal (sign_of value) whole part rest (natural-digits (m / 1000))
+        (natural-some (m / 1000)) (natural-length 11 (m / 1000) (omega only small)) fraction.every
+        fraction.some_are fraction.few stops
+    ∙ ap (λ n. some (BareItem.Decimal (record { thousandths = n }), rest))
+        (ap (λ n. sign_of value *ℤ pos n)
+            ((λ j. natural-value (m / 1000) j * 1000 + (part_value-is part ∙ fraction.value-is) j)
+              ∙ let it : m / 1000 * 1000 + m % 1000 ≡ m = omega in it)
+          ∙ signed-is value)
+
+-- ---- Strings
+
+string-in : (value rest output : List ℕ)
+    → all is_printable value ≡ true
+    → string_loop false (escaped value ++ 34 ∷ rest) output ≡ some (output ++ value, rest)
+string-in [] rest output _ = ap (λ it. some (it, rest)) (sym (append-nil output))
+string-in (c ∷ value) rest output printable = go (eqb c 92 || eqb c 34) refl (
+    string-in value rest (output ++ [ c ])
+      (let it : all is_printable value ≡ true = grind only printable in it)
+    ∙ ap (λ it. some (it, rest)) (append_assoc output [ c ] value))
+  where
+    more : List ℕ
+    more = escaped value ++ 34 ∷ rest
+
+    here : is_printable c ≡ true
+    here = grind only printable
+
+    go : (test : Bool)
+        → (eqb c 92 || eqb c 34) ≡ test
+        → string_loop false more (output ++ [ c ]) ≡ some (output ++ c ∷ value, rest)
+        → string_loop false
+            (cond test (92 ∷ c ∷ escaped value) (c ∷ escaped value) ++ 34 ∷ rest)
+            output
+          ≡ some (output ++ c ∷ value, rest)
+    go true is later =
+        let turned : (eqb c 34 || eqb c 92) ≡ true = grind only is in
+        ap (λ t. cond t (string_loop false more (output ++ [ c ])) none) turned ∙ later
+    go false is later =
+        let no_backslash : eqb c 92 ≡ false = grind only is in
+        let no_quote : eqb c 34 ≡ false = grind only is in
+        (λ j. cond (no_backslash j) (string_loop true more output) (
+          cond (no_quote j) (some (output, more))
+            (cond (here j) (string_loop false more (output ++ [ c ])) none)))
+        ∙ later
+
+string-back : (value text rest : List ℕ)
+    → string_text value ≡ some text
+    → bare_item (text ++ rest) ≡ some (BareItem.String value, rest)
+string-back value text rest is =
+    let made = tested (all is_printable value) (34 ∷ escaped value ++ [ 34 ]) text is in
+    ap (λ it. bare_item (it ++ rest)) (sym made.1)
+    ∙ ap (λ it. tagged BareItem.String (string_loop false it []))
+        (append_assoc (escaped value) [ 34 ] rest)
+    ∙ ap (tagged BareItem.String) (string-in value rest [] made.0)
+
+-- ---- Tokens and keys
+
+run-back : (first is : ℕ → Bool) (value rest : List ℕ)
+    → (starts first value && all is value) ≡ true
+    → starts is rest ≡ false
+    → cond {A = Parsed (List ℕ)}
+        (starts first (value ++ rest))
+        (some (front is (value ++ rest), behind is (value ++ rest)))
+        none
+      ≡ some (value, rest)
+run-back _ _ [] _ good _ = absurd (grind only good)
+run-back first is (c ∷ value) rest good stops =
+    let here : first c ≡ true = grind only good in
+    let every : all is (c ∷ value) ≡ true = grind only good in
+    let run = c ∷ value in
+    ap (λ t. cond t (some (front is (run ++ rest), behind is (run ++ rest))) none) here ∙ λ j.
+    some
+      ((front-joined is run rest every
+            ∙ ap (λ it. run ++ it) (front-stops is rest stops)
+            ∙ append-nil run)
+          j,
+        (behind-joined is run rest every ∙ behind-stops is rest stops) j)
+
+pub key-back : (value text rest : List ℕ)
+    → key_text value ≡ some text
+    → starts is_key rest ≡ false
+    → key (text ++ rest) ≡ some (value, rest)
+key-back value text rest is stops =
+    let made = tested (starts starts_key value && all is_key value) value text is in
+    ap (λ it. key (it ++ rest)) (sym made.1) ∙ run-back starts_key is_key value rest made.0 stops
+
+token-start : (c : ℕ) (rest : List ℕ)
+    → starts_token c ≡ true
+    → bare_item (c ∷ rest) ≡ tagged BareItem.Token (token (c ∷ rest))
+token-start c rest is =
+    let no_number : (eqb c 45 || is_digit c) ≡ false = grind only is in
+    let no_string : eqb 34 c ≡ false = grind only is in
+    λ j. cond (no_number j) (number (c ∷ rest)) (
+      cond (no_string j) (tagged BareItem.String (string (c ∷ rest))) (
+        cond (is j) (tagged BareItem.Token (token (c ∷ rest))) (
+          cond (eqb 58 c) (tagged BareItem.ByteSequence (byte_sequence (c ∷ rest))) (
+            cond (eqb 63 c) (tagged BareItem.Boolean (boolean (c ∷ rest))) (
+              cond (eqb 64 c) (date (c ∷ rest)) (
+                cond (eqb 37 c) (tagged BareItem.DisplayString (display_string (c ∷ rest)))
+                  none))))))
+
+token-back : (value text rest : List ℕ)
+    → token_text value ≡ some text
+    → starts is_token rest ≡ false
+    → bare_item (text ++ rest) ≡ some (BareItem.Token value, rest)
+token-back value text rest is stops =
+    let made = tested (starts starts_token value && all is_token value) value text is in
+    ap (λ it. bare_item (it ++ rest)) (sym made.1)
+    ∙ begins value made.0
+    ∙ ap (tagged BareItem.Token) (run-back starts_token is_token value rest made.0 stops)
+  where
+    begins : (value : List ℕ)
+        → (starts starts_token value && all is_token value) ≡ true
+        → bare_item (value ++ rest) ≡ tagged BareItem.Token (token (value ++ rest))
+    begins [] good = absurd (grind only good)
+    begins (c ∷ value) good = token-start c (value ++ rest) (grind only good)
+
+-- ---- Byte Sequences
+
+symbol-value : (v : ℕ) → v < 64 → value (symbol v) ≡ some v
+symbol-value v small = grind
+
+symbol-plain : (v : ℕ) → (is_no_colon (symbol v) ≡ true) × (eqb (symbol v) 61 ≡ false)
+symbol-plain v = (grind, grind)
+
+three-back : (a b c d v w x y : ℕ)
+    → value a ≡ some v
+    → value b ≡ some w
+    → value c ≡ some x
+    → value d ≡ some y
+    → three_bytes a b c d ≡ some [ v * 4 + w / 16, w % 16 * 16 + x / 4, x % 4 * 64 + y ]
+three-back a b c d v w x y at-a at-b at-c at-d = λ j. and_then (at-a j) λ a. and_then (at-b j) λ b.
+    and_then (at-c j)
+      λ c. and_then (at-d j) λ d. some [ a * 4 + b / 16, b % 16 * 16 + c / 4, c % 4 * 64 + d ]
+
+groups-more : (a b c d : ℕ) (rest bytes more : List ℕ)
+    → eqb d 61 ≡ false
+    → three_bytes a b c d ≡ some bytes
+    → decode_groups rest ≡ some more
+    → decode_groups (a ∷ b ∷ c ∷ d ∷ rest) ≡ some (bytes ++ more)
+groups-more a b c d [] bytes more no_pad is later =
+    let empty : more ≡ [] = cc only later in
+    ap (λ t. cond t (cond (eqb c 61) (one_byte a b) (two_bytes a b c)) (three_bytes a b c d)) no_pad
+    ∙ is
+    ∙ ap some (sym (append-nil bytes) ∙ ap (λ it. bytes ++ it) (sym empty))
+groups-more a b c d (e ∷ rest) bytes more _ is later =
+    λ j. and_then (is j) λ bytes. and_then (later j) λ more. some (bytes ++ more)
+
+groups-back :
+    (bytes : List ℕ) → all is_byte bytes ≡ true → decode_groups (encode bytes) ≡ some bytes
+groups-back [] _ = refl
+groups-back [ x ] small =
+    let below : x < 256 = grind only small in
+    (λ j.
+      and_then (symbol-value (x / 4) (omega only below) j)
+        λ a. and_then (symbol-value (x % 4 * 16) omega j) λ b. some [ a * 4 + b / 16 ])
+    ∙ ap (λ n. some [ n ]) let it : x / 4 * 4 + x % 4 * 16 / 16 ≡ x = omega in it
+groups-back [ x, y ] small =
+    let below : x < 256 = grind only small in
+    let below' : y < 256 = grind only small in
+    ap
+      (λ t.
+        cond t (one_byte (symbol (x / 4)) (symbol (x % 4 * 16 + y / 16)))
+          (two_bytes (symbol (x / 4)) (symbol (x % 4 * 16 + y / 16)) (symbol (y % 16 * 4))))
+      (symbol-plain (y % 16 * 4)).1
+    ∙ (λ j. and_then (symbol-value (x / 4) (omega only below) j) λ a.
+        and_then (symbol-value (x % 4 * 16 + y / 16) (omega only below') j) λ b.
+          and_then (symbol-value (y % 16 * 4) omega j)
+            λ c. some [ a * 4 + b / 16, b % 16 * 16 + c / 4 ])
+    ∙ λ j. some [ (let it : x / 4 * 4 + (x % 4 * 16 + y / 16) / 16 ≡ x = omega only below' in it) j,
+        (let it : (x % 4 * 16 + y / 16) % 16 * 16 + y % 16 * 4 / 4 ≡ y = omega only below' in it)
+          j ]
+groups-back (x ∷ y ∷ z ∷ rest) small =
+    let below : x < 256 = grind only small in
+    let below' : y < 256 = grind only small in
+    let below'' : z < 256 = grind only small in
+    let later : all is_byte rest ≡ true = grind only small in
+    groups-more (symbol (x / 4)) (symbol (x % 4 * 16 + y / 16)) (symbol (y % 16 * 4 + z / 64))
+      (symbol (z % 64)) (encode rest) [ x, y, z ] rest (symbol-plain (z % 64)).1
+      (three-back (symbol (x / 4)) (symbol (x % 4 * 16 + y / 16)) (symbol (y % 16 * 4 + z / 64))
+          (symbol (z % 64)) (x / 4) (x % 4 * 16 + y / 16) (y % 16 * 4 + z / 64) (z % 64)
+          (symbol-value (x / 4) (omega only below))
+          (symbol-value (x % 4 * 16 + y / 16) (omega only below'))
+          (symbol-value (y % 16 * 4 + z / 64) (omega only below'')) (symbol-value (z % 64) omega)
+        ∙ λ j.
+            some
+              [ (let it : x / 4 * 4 + (x % 4 * 16 + y / 16) / 16 ≡ x = omega only below' in it) j,
+                (let it : (x % 4 * 16 + y / 16) % 16 * 16 + (y % 16 * 4 + z / 64) / 4 ≡ y =
+                      omega only (below', below'') in
+                    it)
+                  j,
+                (let it : (y % 16 * 4 + z / 64) % 4 * 64 + z % 64 ≡ z = omega only below'' in it)
+                  j ])
+      (groups-back rest later)
+
+encode-length : (bytes : List ℕ) → length (encode bytes) % 4 ≡ 0
+encode-length [] = refl
+encode-length [ _ ] = refl
+encode-length [ _, _ ] = refl
+encode-length (_ ∷ _ ∷ _ ∷ rest) = omega only (encode-length rest)
+
+decode-back : (bytes : List ℕ) → all is_byte bytes ≡ true → decode (encode bytes) ≡ some bytes
+decode-back bytes small =
+    let whole : padding (length (encode bytes)) ≡ [] =
+      ap (λ n. cond (eqb n 1) [ 61, 61, 61 ] (cond (eqb n 2) [ 61, 61 ] (cond (eqb n 3) [ 61 ] [])))
+        (encode-length bytes) in
+    ap (λ it. decode_groups (encode bytes ++ it)) whole
+    ∙ ap decode_groups (append-nil (encode bytes))
+    ∙ groups-back bytes small
+
+encode-plain : (bytes : List ℕ) → all is_no_colon (encode bytes) ≡ true
+encode-plain [] = refl
+encode-plain [ x ] = grind only ((symbol-plain (x / 4)).0, (symbol-plain (x % 4 * 16)).0)
+encode-plain [ x, y ] = grind only ((symbol-plain (x / 4)).0,
+    (symbol-plain (x % 4 * 16 + y / 16)).0, (symbol-plain (y % 16 * 4)).0)
+encode-plain (x ∷ y ∷ z ∷ rest) = grind only ((symbol-plain (x / 4)).0,
+    (symbol-plain (x % 4 * 16 + y / 16)).0, (symbol-plain (y % 16 * 4 + z / 64)).0,
+    (symbol-plain (z % 64)).0, encode-plain rest)
+
+bytes-back : (value text rest : List ℕ)
+    → byte_sequence_text value ≡ some text
+    → bare_item (text ++ rest) ≡ some (BareItem.ByteSequence value, rest)
+bytes-back value text rest is =
+    let made = tested (all is_byte value) (58 ∷ encode value ++ [ 58 ]) text is in
+    let content-is : front is_no_colon (encode value ++ 58 ∷ rest) ≡ encode value =
+      front-joined is_no_colon (encode value) (58 ∷ rest) (encode-plain value)
+      ∙ append-nil (encode value) in
+    let after-is : behind is_no_colon (encode value ++ 58 ∷ rest) ≡ 58 ∷ rest =
+      behind-joined is_no_colon (encode value) (58 ∷ rest) (encode-plain value) in
+    ap (λ it. bare_item (it ++ rest)) (sym made.1)
+    ∙ ap (λ it. bare_item (58 ∷ it)) (append_assoc (encode value) [ 58 ] rest)
+    ∙ ap (tagged BareItem.ByteSequence) (
+        (λ j.
+          cond (is_empty (after-is j)) none
+            (and_then (decode (content-is j)) λ bytes. some (bytes, without_first (after-is j))))
+        ∙ ap (λ step. and_then step λ bytes. some (bytes, rest)) (decode-back value made.0))
+
+-- ---- Display Strings
+
+hex-back : (n : ℕ) → n < 16 → (is_hex (hex_digit n) ≡ true) × (hex_value (hex_digit n) ≡ n)
+hex-back n small = (grind, grind)
+
+display-in : (value rest output : List ℕ)
+    → all is_byte value ≡ true
+    → is_utf8 (output ++ value) ≡ true
+    → display_loop Any (percent_encoded value ++ 34 ∷ rest) output ≡ some (output ++ value, rest)
+display-in [] rest output _ good =
+    ap (λ t. cond t (some (output, rest)) none) (ap is_utf8 (sym (append-nil output)) ∙ good)
+    ∙ ap (λ it. some (it, rest)) (sym (append-nil output))
+display-in (byte ∷ value) rest output small good =
+    go (eqb byte 37 || eqb byte 34) (is_printable byte) refl refl (
+      display-in value rest (output ++ [ byte ])
+        (let it : all is_byte value ≡ true = grind only small in it)
+        (ap is_utf8 (append_assoc output [ byte ] value) ∙ good)
+      ∙ ap (λ it. some (it, rest)) (append_assoc output [ byte ] value))
+  where
+    more : List ℕ
+    more = percent_encoded value ++ 34 ∷ rest
+
+    below : byte < 256
+    below = grind only small
+
+    code : List ℕ
+    code = 37 ∷ hex_digit (byte / 16) ∷ hex_digit (byte % 16) ∷ percent_encoded value
+
+    coded :
+        display_loop Any more (output ++ [ byte ]) ≡ some (output ++ byte ∷ value, rest)
+        → display_loop Any (code ++ 34 ∷ rest) output ≡ some (output ++ byte ∷ value, rest)
+    coded later =
+        let one = hex-back (byte / 16) (omega only below) in
+        let two = hex-back (byte % 16) omega in
+        ap
+          (λ t.
+            cond t
+              (display_loop (Second (hex_value (hex_digit (byte / 16))))
+                (hex_digit (byte % 16) ∷ more) output)
+              none)
+          one.0
+        ∙ (λ j. cond (two.0 j) (display_loop Any more (output ++ [ one.1 j * 16 + two.1 j ])) none)
+        ∙ ap (λ n. display_loop Any more (output ++ [ n ]))
+            (let it : byte / 16 * 16 + byte % 16 ≡ byte = omega in it)
+        ∙ later
+
+    go : (special printable : Bool)
+        → (eqb byte 37 || eqb byte 34) ≡ special
+        → is_printable byte ≡ printable
+        → display_loop Any more (output ++ [ byte ]) ≡ some (output ++ byte ∷ value, rest)
+        → display_loop Any
+            (cond special code (cond printable (byte ∷ percent_encoded value) code) ++ 34 ∷ rest)
+            output
+          ≡ some (output ++ byte ∷ value, rest)
+    go true _ _ _ later = coded later
+    go false false _ _ later = coded later
+    go false true is here later =
+        let no_percent : eqb byte 37 ≡ false = grind only is in
+        let no_quote : eqb byte 34 ≡ false = grind only is in
+        (λ j.
+          cond (here j)
+            (cond (no_percent j) (display_loop First more output) (
+              cond (no_quote j) (cond (is_utf8 output) (some (output, more)) none)
+                (display_loop Any more (output ++ [ byte ]))))
+            none)
+        ∙ later
+
+display-back : (value text rest : List ℕ)
+    → display_string_text value ≡ some text
+    → bare_item (text ++ rest) ≡ some (BareItem.DisplayString value, rest)
+display-back value text rest is =
+    let made = tested (is_utf8 value) (37 ∷ 34 ∷ percent_encoded value ++ [ 34 ]) text is in
+    ap (λ it. bare_item (it ++ rest)) (sym made.1)
+    ∙ ap (λ it. tagged BareItem.DisplayString (display_loop Any it []))
+        (append_assoc (percent_encoded value) [ 34 ] rest)
+    ∙ ap (tagged BareItem.DisplayString) (display-in value rest [] (utf8-bytes value made.0) made.0)
+
+-- ---- Any bare item
+
+number-start : (input : List ℕ)
+    → starts (λ c. eqb c 45 || is_digit c) input ≡ true
+    → bare_item input ≡ number input
+number-start input is =
+    ap
+      (λ t. cond t (number input) (
+        cond (starts (eqb 34) input) (tagged BareItem.String (string input)) (
+          cond (starts starts_token input) (tagged BareItem.Token (token input)) (
+            cond (starts (eqb 58) input) (tagged BareItem.ByteSequence (byte_sequence input)) (
+              cond (starts (eqb 63) input) (tagged BareItem.Boolean (boolean input)) (
+                cond (starts (eqb 64) input) (date input) (
+                  cond (starts (eqb 37) input)
+                    (tagged BareItem.DisplayString (display_string input)) none)))))))
+      is
+
+signed-start : (value : ℤ) (digits rest : List ℕ)
+    → ¬ (length digits ≡ 0)
+    → all is_digit digits ≡ true
+    → starts (λ c. eqb c 45 || is_digit c) ((sign_text value ++ digits) ++ rest) ≡ true
+signed-start (pos _) digits rest some_are every =
+    first-digit (λ c. eqb c 45 || is_digit c) true digits rest (λ c digit. grind only digit)
+      some_are every
+signed-start (negsuc _) _ _ _ _ = refl
+
+pub bare-back : (value : BareItem) (text rest : List ℕ)
+    → bare_item_text value ≡ some text
+    → starts is_token rest ≡ false
+    → bare_item (text ++ rest) ≡ some (value, rest)
+bare-back (BareItem.Integer value) text rest is stops =
+    let made =
+      tested (ltb (magnitude value) (10 ^ 15)) (sign_text value ++ of_natural (magnitude value))
+        text is in
+    number-start (text ++ rest) (
+      ap (λ it. starts (λ c. eqb c 45 || is_digit c) (it ++ rest)) (sym made.1)
+      ∙ signed-start value (of_natural (magnitude value)) rest (natural-some (magnitude value))
+          (natural-digits (magnitude value)))
+    ∙ integer-back value text rest is stops
+bare-back (BareItem.Decimal record { thousandths = value }) text rest is stops =
+    let m = magnitude value in
+    let whole = of_natural (m / 1000) in
+    let part = fraction_text (m % 1000) in
+    let made = tested (ltb m (10 ^ 15)) (sign_text value ++ whole ++ [ 46 ] ++ part) text is in
+    number-start (text ++ rest) (
+      ap (λ it. starts (λ c. eqb c 45 || is_digit c) (it ++ rest)) (sym made.1)
+      ∙ ap (starts λ c. eqb c 45 || is_digit c) (
+          append_assoc (sign_text value ++ whole ++ [ 46 ]) part rest
+          ∙ append_assoc (sign_text value ++ whole) [ 46 ] (part ++ rest))
+      ∙ signed-start value whole (46 ∷ part ++ rest) (natural-some (m / 1000))
+          (natural-digits (m / 1000)))
+    ∙ decimal-back value text rest is stops
+bare-back (BareItem.String value) text rest is _ = string-back value text rest is
+bare-back (BareItem.Token value) text rest is stops = token-back value text rest is stops
+bare-back (BareItem.ByteSequence value) text rest is _ = bytes-back value text rest is
+bare-back (BareItem.Boolean true) text rest is _ =
+    ap (λ it. bare_item (it ++ rest)) let it : text ≡ [ 63, 49 ] = cc only is in it
+bare-back (BareItem.Boolean false) text rest is _ =
+    ap (λ it. bare_item (it ++ rest)) let it : text ≡ [ 63, 48 ] = cc only is in it
+bare-back (BareItem.Date value) text rest is stops = go (integer_text value) refl is
+  where
+    go : (step : Option (List ℕ))
+        → integer_text value ≡ step
+        → and_then step (λ text. some (64 ∷ text)) ≡ some text
+        → bare_item (text ++ rest) ≡ some (BareItem.Date value, rest)
+    go none _ wrong = absurd (cc only wrong)
+    go (some digits) made is =
+        let text-is : 64 ∷ digits ≡ text = cc only is in
+        ap (λ it. bare_item (it ++ rest)) (sym text-is)
+        ∙ ap (λ step. and_then step λ it. and_then (only_integer it.0) λ value. some (value, it.1))
+            (integer-back value digits rest made stops)
+bare-back (BareItem.DisplayString value) text rest is _ = display-back value text rest is
+
+-- ---- How the text of a bare item begins
+
+begins_bare : ℕ → Bool
+begins_bare c = not (eqb c 32 || eqb c 9 || eqb c 40 || eqb c 41 || eqb c 44)
+
+pub bare-begins : (value : BareItem) (text : List ℕ)
+    → bare_item_text value ≡ some text
+    → starts (λ c. not (eqb c 32 || eqb c 9 || eqb c 40 || eqb c 41 || eqb c 44)) text ≡ true
+unfolding begins_bare
+bare-begins value text is = go value is
+  where
+    first : (text : List ℕ)
+        → starts (λ c. eqb c 45 || is_digit c) text ≡ true
+        → starts begins_bare text ≡ true
+    first [] wrong = absurd (cc only wrong)
+    first (c ∷ _) is = grind only is
+
+    token-first : (text : List ℕ) → starts starts_token text ≡ true → starts begins_bare text ≡ true
+    token-first [] wrong = absurd (cc only wrong)
+    token-first (c ∷ _) is = grind only is
+
+    integer-first : (value : ℤ) (text : List ℕ)
+        → integer_text value ≡ some text
+        → starts begins_bare text ≡ true
+    integer-first value text is =
+        let m = magnitude value in
+        let made = tested (ltb m (10 ^ 15)) (sign_text value ++ of_natural m) text is in
+        first text (
+          ap (starts λ c. eqb c 45 || is_digit c)
+            (sym made.1 ∙ sym (append-nil (sign_text value ++ of_natural m)))
+          ∙ signed-start value (of_natural m) [] (natural-some m) (natural-digits m))
+
+    go : (value : BareItem) → bare_item_text value ≡ some text → starts begins_bare text ≡ true
+    go (BareItem.Integer value) is = integer-first value text is
+    go (BareItem.Decimal record { thousandths = value }) is =
+        let m = magnitude value in
+        let whole = of_natural (m / 1000) in
+        let part = fraction_text (m % 1000) in
+        let made = tested (ltb m (10 ^ 15)) (sign_text value ++ whole ++ [ 46 ] ++ part) text is in
+        first text (
+          ap (starts λ c. eqb c 45 || is_digit c)
+            (sym made.1 ∙ append_assoc (sign_text value ++ whole) [ 46 ] part)
+          ∙ signed-start value whole (46 ∷ part) (natural-some (m / 1000))
+              (natural-digits (m / 1000)))
+    go (BareItem.String value) is =
+        ap (starts begins_bare)
+          (sym (tested (all is_printable value) (34 ∷ escaped value ++ [ 34 ]) text is).1)
+    go (BareItem.Token value) is =
+        let made = tested (starts starts_token value && all is_token value) value text is in
+        token-first text (
+          ap (starts starts_token) (sym made.1)
+          ∙ let it : starts starts_token value ≡ true = grind only made.0 in it)
+    go (BareItem.ByteSequence value) is =
+        ap (starts begins_bare)
+          (sym (tested (all is_byte value) (58 ∷ encode value ++ [ 58 ]) text is).1)
+    go (BareItem.Boolean true) is =
+        ap (starts begins_bare) let it : text ≡ [ 63, 49 ] = cc only is in it
+    go (BareItem.Boolean false) is =
+        ap (starts begins_bare) let it : text ≡ [ 63, 48 ] = cc only is in it
+    go (BareItem.Date value) is = dated (integer_text value) is
+      where
+        dated : (step : Option (List ℕ))
+            → and_then step (λ text. some (64 ∷ text)) ≡ some text
+            → starts begins_bare text ≡ true
+        dated none wrong = absurd (cc only wrong)
+        dated (some digits) is =
+            ap (starts begins_bare) let it : text ≡ 64 ∷ digits = cc only is in it
+    go (BareItem.DisplayString value) is =
+        ap (starts begins_bare)
+          (sym (tested (is_utf8 value) (37 ∷ 34 ∷ percent_encoded value ++ [ 34 ]) text is).1)
